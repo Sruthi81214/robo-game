@@ -1022,3 +1022,186 @@ function drawArchitecturalShadows(ctx: CanvasRenderingContext2D, tiles: TileType
     }
   }
 }
+
+// =========================================================================
+// DYNAMIC CULLED ENVIRONMENT EFFECTS (VENTS, FLICKERING NEON, SPARKS, DUST)
+// =========================================================================
+
+function computeFixtureBrightness(fx: NeonFixture, elapsed: number, powerRatio: number): number {
+  if (fx.flickerMode === 'steady') {
+    return 0.78 + 0.14 * Math.sin(elapsed * 2.2 + fx.phase) + powerRatio * 0.15;
+  }
+  if (fx.flickerMode === 'subtle') {
+    const hum = 0.72 + 0.16 * Math.sin(elapsed * 4.1 + fx.phase);
+    const dip = Math.sin(elapsed * 19.3 + fx.phase * 3) > 0.92 ? 0.32 : 1;
+    return Math.min(1, (hum * dip) + powerRatio * 0.18);
+  }
+  if (fx.flickerMode === 'emergency') {
+    // Emergency amber strobes calm down as facility power is restored
+    const pulse = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(elapsed * 3.8 + fx.phase), 2);
+    return pulse * (1 - powerRatio * 0.45);
+  }
+  // 'broken': authentic abandoned facility fluorescent stutter (stabilizes partly when power rises)
+  const wave =
+    Math.sin(elapsed * 11.7 + fx.phase) *
+    Math.sin(elapsed * 29.3 + fx.phase * 1.7) *
+    Math.cos(elapsed * 5.1 + fx.phase * 0.6);
+  if (powerRatio > 0.85) {
+    return 0.8 + 0.15 * Math.sin(elapsed * 3 + fx.phase);
+  }
+  return wave > 0.18 ? 0.92 : wave > -0.15 ? 0.14 : 0.45;
+}
+
+/**
+ * Draws animated recessed floor ventilation fans beneath floor grates (below entities).
+ */
+export function drawEnvironmentFloorAnimated(
+  ctx: CanvasRenderingContext2D,
+  meta: LevelEnvironmentMeta,
+  bounds: VisibleWorldBounds,
+  elapsed: number,
+): void {
+  ctx.save();
+  for (const vent of meta.vents) {
+    if (!isCircleVisible(bounds, vent.x, vent.y, vent.size)) continue;
+    const half = vent.size / 2;
+
+    // Deep shaft opening
+    ctx.fillStyle = '#060A10';
+    ctx.fillRect(vent.x - half, vent.y - half, vent.size, vent.size);
+
+    // Subtle glowing under-floor coolant plasma (stronger in Level 2 Reactor Foundry)
+    if (vent.underGlow) {
+      const pulse = 0.65 + 0.35 * Math.sin(elapsed * 2.4 + vent.x * 0.05);
+      ctx.fillStyle = vent.underGlow;
+      ctx.globalAlpha = pulse;
+      ctx.fillRect(vent.x - half + 2, vent.y - half + 2, vent.size - 4, vent.size - 4);
+      ctx.globalAlpha = 1;
+    }
+
+    // Slowly spinning rusty ventilation fan blades
+    ctx.save();
+    ctx.translate(vent.x, vent.y);
+    ctx.rotate(elapsed * vent.speed);
+    ctx.fillStyle = '#1E293B';
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI / 2);
+      ctx.fillRect(-2, -half + 3, 4, half - 4);
+    }
+    ctx.fillStyle = '#334155';
+    ctx.beginPath();
+    ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Protective dark steel grate bars over shaft
+    ctx.fillStyle = '#1A2433';
+    for (let gy = -half + 3; gy <= half - 4; gy += 5) {
+      ctx.fillRect(vent.x - half + 1, vent.y + gy, vent.size - 2, 1.8);
+    }
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(vent.x - half + 0.5, vent.y - half + 0.5, vent.size - 1, vent.size - 1);
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws flickering neon blue/cyan/purple wall lights, emergency beacons, ambient sparks,
+ * rising steam/smoke wisps, and floating dust motes (culled strictly to visible viewport).
+ */
+export function drawEnvironmentAtmosphere(
+  ctx: CanvasRenderingContext2D,
+  world: GameWorld,
+  meta: LevelEnvironmentMeta,
+  bounds: VisibleWorldBounds,
+): void {
+  const elapsed = world.elapsed;
+  const restored = world.generators.filter((g) => g.activated).length;
+  const powerRatio = restored / Math.max(1, world.generators.length);
+
+  ctx.save();
+
+  // 1. Animated & flickering neon wall lights + soft floor light wash
+  for (const fx of meta.fixtures) {
+    if (!isCircleVisible(bounds, fx.x, fx.y + 18, fx.radius)) continue;
+    const brightness = computeFixtureBrightness(fx, elapsed, powerRatio);
+    if (brightness <= 0.04) continue;
+
+    // Soft additive light cone cast downward onto walkable floor
+    const grad = ctx.createRadialGradient(fx.x, fx.y + 14, 4, fx.x, fx.y + 18, fx.radius);
+    grad.addColorStop(0, `${fx.glowRgba}${(0.19 * brightness).toFixed(3)})`);
+    grad.addColorStop(0.55, `${fx.glowRgba}${(0.07 * brightness).toFixed(3)})`);
+    grad.addColorStop(1, `${fx.glowRgba}0)`);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(fx.x, fx.y + 18, fx.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Glowing neon light bar tube itself
+    ctx.globalAlpha = Math.min(1, 0.35 + brightness * 0.65);
+    ctx.fillStyle = fx.color;
+    ctx.shadowColor = fx.color;
+    ctx.shadowBlur = 8 * brightness;
+    ctx.fillRect(fx.x - fx.width / 2, fx.y - 1.5, fx.width, 3);
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
+  }
+
+  // 2. Periodic environmental electrical sparks from damaged breaker boxes & broken robots
+  for (const sp of meta.sparkEmitters) {
+    if (!isCircleVisible(bounds, sp.x, sp.y, 28)) continue;
+    const localT = (elapsed + sp.phase) % sp.period;
+    if (localT < 0.34) {
+      const p = localT / 0.34;
+      const alpha = 1 - p;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = sp.color;
+      ctx.shadowColor = sp.color;
+      ctx.shadowBlur = 6;
+      for (let i = 0; i < 4; i++) {
+        const ang = (i * 1.4 + sp.phase) % Math.PI;
+        const dist = (6 + i * 3.5) * p;
+        const sx = sp.x + Math.cos(ang) * dist * (i % 2 === 0 ? 1 : -1);
+        const sy = sp.y + Math.sin(ang) * dist + p * p * 10;
+        ctx.fillRect(sx - 1, sy - 1, 2.2, 2.2);
+      }
+      ctx.shadowBlur = 0;
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // 3. Soft drifting steam / smoke wisps from rusted pipes and foundry grates
+  for (const sm of meta.smokeEmitters) {
+    if (!isCircleVisible(bounds, sm.x, sm.y - 16, 36)) continue;
+    for (let i = 0; i < 3; i++) {
+      const cycle = ((elapsed * 0.42 * sm.rate + sm.phase + i * 0.33) % 1);
+      const sx = sm.x + Math.sin(elapsed * 1.6 + i * 2.1 + sm.phase) * 7 * cycle;
+      const sy = sm.y - cycle * 26;
+      const r = 4 + cycle * 9;
+      const alpha = Math.sin(cycle * Math.PI) * 0.55;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = sm.color;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // 4. Subtle floating environmental dust motes catching neon blue/cyan/purple light
+  for (const mote of meta.dustMotes) {
+    const mx = ((mote.x + elapsed * mote.vx) % (CANVAS_WIDTH - 80) + (CANVAS_WIDTH - 80)) % (CANVAS_WIDTH - 80) + 40;
+    const my = ((mote.y + elapsed * mote.vy) % (CANVAS_HEIGHT - 80) + (CANVAS_HEIGHT - 80)) % (CANVAS_HEIGHT - 80) + 40;
+    if (!isRectVisible(bounds, mx - 4, my - 4, 8, 8)) continue;
+
+    const shimmer = 0.55 + 0.45 * Math.sin(elapsed * 2.1 + mote.phase);
+    ctx.globalAlpha = mote.alpha * shimmer;
+    ctx.fillStyle = mote.color;
+    ctx.beginPath();
+    ctx.arc(mx, my, mote.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
