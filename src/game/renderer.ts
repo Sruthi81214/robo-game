@@ -337,3 +337,408 @@ function drawTerminal(ctx: CanvasRenderingContext2D, term: TerminalObj, elapsed:
   ctx.fillRect(6, 7, 3, 1.5);
   ctx.restore();
 }
+
+function drawGenerator(ctx: CanvasRenderingContext2D, gen: GeneratorObj, elapsed: number): void {
+  ctx.save();
+  ctx.translate(gen.x, gen.y);
+
+  // Heavy base shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.beginPath();
+  ctx.roundRect(-25, -22, 50, 50, 6);
+  ctx.fill();
+
+  // Outer armored metallic power station housing
+  ctx.fillStyle = '#182231';
+  ctx.beginPath();
+  ctx.roundRect(-24, -24, 48, 48, 5);
+  ctx.fill();
+
+  // Subtle top highlight bevel
+  ctx.fillStyle = 'rgba(186, 230, 253, 0.08)';
+  ctx.fillRect(-22, -23, 44, 3);
+
+  ctx.strokeStyle = gen.activated ? '#34D399' : '#38BDF8';
+  ctx.shadowColor = gen.activated ? '#22C55E' : '#38BDF8';
+  ctx.shadowBlur = gen.activated ? 12 : 4;
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Heavy corner clamp bolts
+  ctx.fillStyle = '#64748B';
+  for (const bx of [-20, 17]) {
+    for (const by of [-20, 17]) {
+      ctx.fillRect(bx, by, 3, 3);
+    }
+  }
+
+  // Turbine reactor ring
+  ctx.beginPath();
+  ctx.arc(0, -1, 15.5, 0, Math.PI * 2);
+  ctx.fillStyle = gen.activated ? '#063E31' : '#0B131F';
+  ctx.fill();
+  ctx.strokeStyle = gen.activated ? '#4ADE80' : '#E89A2C';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Spinning metallic/plasma turbine blades
+  ctx.save();
+  ctx.translate(0, -1);
+  ctx.rotate(gen.spinAngle);
+  ctx.strokeStyle = gen.activated ? '#6EE7B7' : '#64748B';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 4; i++) {
+    ctx.rotate(Math.PI / 2);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(11.5, 0);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Center power core plasma orb
+  ctx.beginPath();
+  ctx.arc(0, -1, 5.2, 0, Math.PI * 2);
+  if (gen.activated) {
+    ctx.fillStyle = '#6EE7B7';
+    ctx.shadowColor = '#22C55E';
+    ctx.shadowBlur = 16;
+  } else {
+    const blink = 0.45 + 0.5 * Math.abs(Math.sin(elapsed * 3.5));
+    ctx.fillStyle = `rgba(245, 158, 11, ${blink})`;
+    ctx.shadowColor = '#F59E0B';
+    ctx.shadowBlur = 8;
+  }
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Energy charge gauge bar along lower bevel
+  const chargeRatio = gen.activated
+    ? 1
+    : Math.max(0, Math.min(1, gen.insertedEnergy / Math.max(1, gen.requiredEnergy)));
+  const barW = 36;
+  const barH = 5;
+  ctx.fillStyle = '#090E15';
+  ctx.fillRect(-barW / 2, 16, barW, barH);
+  if (chargeRatio > 0) {
+    ctx.fillStyle = gen.activated ? '#34D399' : '#22D3EE';
+    ctx.shadowColor = gen.activated ? '#22C55E' : '#38BDF8';
+    ctx.shadowBlur = 6;
+    ctx.fillRect(-barW / 2, 16, barW * chargeRatio, barH);
+    ctx.shadowBlur = 0;
+  }
+  ctx.strokeStyle = gen.activated ? '#6EE7B7' : '#38BDF8';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-barW / 2, 16, barW, barH);
+
+  // Required energy readout pill beneath generator housing
+  const energyLabel = gen.activated
+    ? 'ONLINE'
+    : `${gen.insertedEnergy}/${gen.requiredEnergy} E`;
+  ctx.font = '700 9.5px "JetBrains Mono", monospace';
+  const tw = ctx.measureText(energyLabel).width + 10;
+  ctx.fillStyle = 'rgba(8, 13, 21, 0.88)';
+  ctx.beginPath();
+  ctx.roundRect(-tw / 2, 26, tw, 14, 3);
+  ctx.fill();
+  ctx.strokeStyle = gen.activated ? 'rgba(52, 211, 153, 0.65)' : 'rgba(56, 189, 248, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = gen.activated ? '#6EE7B7' : '#7DD3FC';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(energyLabel, 0, 33.5);
+
+  ctx.restore();
+}
+
+function drawEnergyCell(ctx: CanvasRenderingContext2D, cell: EnergyCell, elapsed: number): void {
+  const tier = BATTERY_TIERS[cell.batteryType];
+  const bob = Math.sin(elapsed * 4.0 + cell.bobOffset) * 3.4;
+  const pulse = 0.68 + 0.32 * Math.sin(elapsed * 5.2 + cell.bobOffset);
+  const spin = elapsed * (cell.batteryType === 'large' ? 2.4 : cell.batteryType === 'medium' ? 2.0 : 1.7) + cell.spinPhase;
+
+  const isSmall = cell.batteryType === 'small';
+  const isLarge = cell.batteryType === 'large';
+  const bodyW = isSmall ? 12 : isLarge ? 18 : 15;
+  const bodyH = isSmall ? 16 : isLarge ? 23 : 20;
+  const auraR = isSmall ? 18 : isLarge ? 26 : 22;
+
+  ctx.save();
+  ctx.translate(cell.x, cell.y);
+
+  // Ground reflection shadow (scales inversely with float height)
+  const shadowScale = 1 - bob * 0.04;
+  ctx.fillStyle = `${tier.glowColor}${(0.18 * pulse).toFixed(3)})`;
+  ctx.beginPath();
+  ctx.ellipse(0, bodyH / 2 + 5, (bodyW * 0.72) * shadowScale, 4 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Floating vertical offset
+  ctx.translate(0, bob);
+
+  // Pulsing radial neon blue/cyan aura
+  const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, auraR);
+  grad.addColorStop(0, `${tier.glowColor}${(0.44 * pulse).toFixed(3)})`);
+  grad.addColorStop(0.55, `${tier.glowColor}${(0.16 * pulse).toFixed(3)})`);
+  grad.addColorStop(1, `${tier.glowColor}0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Rotating holographic neon orbit ring
+  ctx.save();
+  ctx.rotate(spin);
+  ctx.strokeStyle = tier.primaryColor;
+  ctx.globalAlpha = 0.48 + 0.28 * pulse;
+  ctx.lineWidth = isLarge ? 1.8 : 1.3;
+  ctx.beginPath();
+  ctx.arc(0, 0, auraR * 0.66, 0, Math.PI * 0.72);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, auraR * 0.66, Math.PI, Math.PI * 1.72);
+  ctx.stroke();
+
+  // Orbiting glowing plasma mote(s)
+  const orbCount = isLarge ? 3 : isSmall ? 1 : 2;
+  ctx.fillStyle = tier.coreColor;
+  for (let i = 0; i < orbCount; i++) {
+    const a = (i * Math.PI * 2) / orbCount;
+    const ox = Math.cos(a) * auraR * 0.66;
+    const oy = Math.sin(a) * auraR * 0.66;
+    ctx.beginPath();
+    ctx.arc(ox, oy, isLarge ? 2.1 : 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Slight animated 3D rock rotation on the battery canister
+  ctx.save();
+  ctx.rotate(Math.sin(elapsed * 2.6 + cell.spinPhase) * 0.14);
+
+  // Futuristic metallic battery canister housing
+  ctx.fillStyle = '#0E1A2B';
+  ctx.beginPath();
+  ctx.roundRect(-bodyW / 2, -bodyH / 2, bodyW, bodyH, 3.5);
+  ctx.fill();
+
+  ctx.strokeStyle = tier.primaryColor;
+  ctx.shadowColor = tier.primaryColor;
+  ctx.shadowBlur = isLarge ? 12 : 8;
+  ctx.lineWidth = isLarge ? 1.9 : 1.5;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Metallic terminal caps (top & bottom)
+  ctx.fillStyle = '#94A3B8';
+  ctx.fillRect(-bodyW * 0.26, -bodyH / 2 - 3, bodyW * 0.52, 3);
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(-bodyW * 0.34, bodyH / 2, bodyW * 0.68, 2);
+
+  // Glowing neon blue / cyan internal energy bars (1 for Small, 2 for Medium, 3 for Large)
+  const segments = isSmall ? 1 : isLarge ? 3 : 2;
+  const innerPad = 3;
+  const innerW = bodyW - innerPad * 2;
+  const innerH = bodyH - 6;
+  const segGap = 2;
+  const segH = (innerH - segGap * (segments - 1)) / segments;
+
+  for (let s = 0; s < segments; s++) {
+    const sy = -innerH / 2 + s * (segH + segGap);
+    ctx.fillStyle = s === 0 ? tier.coreColor : tier.primaryColor;
+    ctx.globalAlpha = 0.78 + 0.22 * Math.sin(elapsed * 7 + s * 1.1 + cell.bobOffset);
+    ctx.fillRect(-innerW / 2, sy, innerW, segH);
+  }
+  ctx.globalAlpha = 1;
+
+  // Subtle side specular glint
+  ctx.fillStyle = 'rgba(224, 242, 254, 0.35)';
+  ctx.fillRect(-bodyW / 2 + 1.5, -bodyH / 2 + 2, 1.5, bodyH - 4);
+  ctx.restore();
+
+  // Clean energy capacity value tag beneath floating battery (10 / 25 / 50)
+  ctx.font = '700 8.5px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = 'rgba(6, 12, 20, 0.85)';
+  ctx.fillText(`${cell.energyValue}`, 0.8, bodyH / 2 + 4.8);
+  ctx.fillStyle = tier.coreColor;
+  ctx.fillText(`${cell.energyValue}`, 0, bodyH / 2 + 4);
+
+  ctx.restore();
+}
+
+function drawLaser(ctx: CanvasRenderingContext2D, laser: LaserHazard, elapsed: number): void {
+  ctx.save();
+  // Emitter nodes at endpoints
+  const drawEmitter = (ex: number, ey: number) => {
+    ctx.fillStyle = '#2B3544';
+    ctx.beginPath();
+    ctx.arc(ex, ey, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = laser.enabled ? laser.color : '#475569';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  };
+  drawEmitter(laser.x1, laser.y1);
+  drawEmitter(laser.x2, laser.y2);
+
+  if (laser.state === 'warning') {
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.75)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(laser.x1, laser.y1);
+    ctx.lineTo(laser.x2, laser.y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (laser.state === 'active') {
+    const flicker = 0.82 + 0.18 * Math.sin(elapsed * 42);
+    ctx.strokeStyle = laser.color;
+    ctx.globalAlpha = flicker;
+    ctx.lineWidth = 6;
+    ctx.shadowColor = laser.color;
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.moveTo(laser.x1, laser.y1);
+    ctx.lineTo(laser.x2, laser.y2);
+    ctx.stroke();
+
+    // Hot white center beam
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2;
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.moveTo(laser.x1, laser.y1);
+    ctx.lineTo(laser.x2, laser.y2);
+    ctx.stroke();
+  }
+
+  // Code tag if linked to switch
+  if (laser.code && laser.enabled) {
+    const mx = (laser.x1 + laser.x2) / 2;
+    const my = (laser.y1 + laser.y2) / 2;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#0B0F14';
+    ctx.beginPath();
+    ctx.arc(mx, my, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = laser.color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(laser.code, mx, my + 0.5);
+  }
+  ctx.restore();
+}
+
+function drawDebrisZoneBase(ctx: CanvasRenderingContext2D, dz: FallingDebrisHazard): void {
+  ctx.save();
+  ctx.translate(dz.x, dz.y);
+
+  // Subtle floor crack indicating overhead instability
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, dz.radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  if (dz.state === 'warning' || dz.state === 'falling') {
+    const r = dz.state === 'warning' ? dz.radius * (0.25 + dz.progress * 0.75) : dz.radius;
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#EF4444';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.arc(0, 0, dz.radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (dz.state === 'impact') {
+    const alpha = Math.max(0, 1 - dz.progress);
+    ctx.fillStyle = `rgba(148, 163, 184, ${alpha * 0.4})`;
+    ctx.beginPath();
+    ctx.arc(0, 0, dz.radius * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawDebrisFallingBlock(ctx: CanvasRenderingContext2D, dz: FallingDebrisHazard): void {
+  if (dz.state !== 'falling' && dz.state !== 'impact') return;
+  ctx.save();
+  const alpha = dz.state === 'impact' ? Math.max(0, 1 - dz.progress) : 1;
+  ctx.globalAlpha = alpha;
+  const yOff = dz.state === 'falling' ? -dz.fallY : 0;
+  ctx.translate(dz.x, dz.y + yOff);
+
+  // Broken steel girder chunk
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(-16, -10, 32, 20);
+  ctx.strokeStyle = '#94A3B8';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(-16, -10, 32, 20);
+  ctx.fillStyle = '#1E293B';
+  ctx.fillRect(-10, -4, 20, 8);
+  ctx.restore();
+}
+
+function drawMalfunctioningMachine(ctx: CanvasRenderingContext2D, mm: MalfunctioningMachine, elapsed: number): void {
+  ctx.save();
+  ctx.translate(mm.x, mm.y);
+
+  // Telegraph / burst danger ring
+  if (mm.state === 'warning') {
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.7)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 0, mm.radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (mm.state === 'burst') {
+    const grad = ctx.createRadialGradient(0, 0, 8, 0, 0, mm.radius);
+    grad.addColorStop(0, 'rgba(249, 115, 22, 0.52)');
+    grad.addColorStop(0.7, 'rgba(239, 68, 68, 0.25)');
+    grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, mm.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#FB923C';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, mm.radius, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Damaged robotic welder body
+  const jitter = mm.state === 'idle' ? 0 : (Math.random() - 0.5) * 2.5;
+  ctx.translate(jitter, jitter);
+  ctx.fillStyle = '#2B3544';
+  ctx.fillRect(-14, -14, 28, 28);
+  ctx.strokeStyle = mm.state === 'burst' ? '#F97316' : '#64748B';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(-14, -14, 28, 28);
+
+  // Rotating broken arm
+  ctx.rotate(elapsed * (mm.state === 'burst' ? 10 : 1.5));
+  ctx.fillStyle = '#94A3B8';
+  ctx.fillRect(-3, -12, 6, 24);
+  ctx.fillStyle = mm.state === 'burst' ? '#FBBF24' : '#EF4444';
+  ctx.beginPath();
+  ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
