@@ -800,3 +800,361 @@ export function triggerInteraction(world: GameWorld): void {
     action();
   }
 }
+function updatePlayer(world: GameWorld, input: InputState, dt: number): void {
+  const p = world.player;
+  if (p.invincibleTimer > 0) p.invincibleTimer = Math.max(0, p.invincibleTimer - dt);
+  if (p.hitFlashTimer > 0) p.hitFlashTimer = Math.max(0, p.hitFlashTimer - dt);
+  if (p.damageRecoil > 0) p.damageRecoil = Math.max(0, p.damageRecoil - dt * 5.5);
+  if (p.interactFlash > 0) p.interactFlash = Math.max(0, p.interactFlash - dt);
+
+  let ix = 0;
+  let iy = 0;
+  if (input.left) ix -= 1;
+  if (input.right) ix += 1;
+  if (input.up) iy -= 1;
+  if (input.down) iy += 1;
+
+  if (ix !== 0 && iy !== 0) {
+    const inv = 1 / Math.SQRT2;
+    ix *= inv;
+    iy *= inv;
+  }
+
+  const moveSpeed = 178;
+  const targetVx = ix * moveSpeed + p.knockbackX;
+  const targetVy = iy * moveSpeed + p.knockbackY;
+
+  // Decay knockback smoothly
+  p.knockbackX *= Math.pow(0.001, dt);
+  p.knockbackY *= Math.pow(0.001, dt);
+
+  // Smooth velocity response
+  const accel = Math.min(1, dt * 18);
+  p.vx += (targetVx - p.vx) * accel;
+  p.vy += (targetVy - p.vy) * accel;
+
+  let hitBlocked = false;
+
+  // X movement with gentle corner-assist sliding
+  const nextX = p.x + p.vx * dt;
+  if (!collidesWithWorld(world, nextX, p.y, p.width, p.height)) {
+    p.x = nextX;
+  } else if (Math.abs(ix) > 0 && Math.abs(iy) === 0) {
+    hitBlocked = true;
+    // Corner slide nudge vertically
+    for (const nudge of [-5, 5, -10, 10]) {
+      if (!collidesWithWorld(world, nextX, p.y + nudge, p.width, p.height)) {
+        p.y += Math.sign(nudge) * 90 * dt;
+        break;
+      }
+    }
+    p.vx = 0;
+  } else {
+    hitBlocked = true;
+    p.vx = 0;
+  }
+
+  // Y movement with gentle corner-assist sliding
+  const nextY = p.y + p.vy * dt;
+  if (!collidesWithWorld(world, p.x, nextY, p.width, p.height)) {
+    p.y = nextY;
+  } else if (Math.abs(iy) > 0 && Math.abs(ix) === 0) {
+    hitBlocked = true;
+    for (const nudge of [-5, 5, -10, 10]) {
+      if (!collidesWithWorld(world, p.x + nudge, nextY, p.width, p.height)) {
+        p.x += Math.sign(nudge) * 90 * dt;
+        break;
+      }
+    }
+    p.vy = 0;
+  } else {
+    hitBlocked = true;
+    p.vy = 0;
+  }
+
+  // Play locked-door audio cue if player pushes directly against a closed security door
+  if (hitBlocked && (Math.abs(ix) > 0 || Math.abs(iy) > 0)) {
+    const probeX = p.x + ix * 4;
+    const probeY = p.y + iy * 4;
+    for (const door of world.doors) {
+      if (door.openProgress >= 0.75) continue;
+      if (
+        rectsOverlap(
+          probeX - p.width / 2,
+          probeY - p.height / 2,
+          p.width,
+          p.height,
+          door.col * TILE_SIZE,
+          door.row * TILE_SIZE,
+          door.cols * TILE_SIZE,
+          door.rows * TILE_SIZE,
+        )
+      ) {
+        soundEngine.playLockedDoor();
+        break;
+      }
+    }
+  }
+
+  const speed = Math.hypot(ix, iy);
+  p.moving = speed > 0.05;
+
+  if (p.moving) {
+    world.tutorialFlags.moved = true;
+    p.walkCycle += dt * 12;
+    p.stepTimer -= dt;
+    if (p.stepTimer <= 0) {
+      soundEngine.playStep();
+      p.stepTimer = 0.27;
+    }
+
+    const desiredAngle = Math.atan2(iy, ix);
+    let diff = desiredAngle - p.facingAngle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    p.facingAngle += diff * Math.min(1, dt * 16);
+
+    if (Math.abs(ix) >= Math.abs(iy)) {
+      p.facing = ix > 0 ? 'right' : 'left';
+    } else {
+      p.facing = iy > 0 ? 'down' : 'up';
+    }
+  } else {
+    p.idleTimer += dt;
+  }
+
+  // Subtle low-health sparks & warning audio pulse when HP drops below 25%
+  if (p.health > 0 && p.health < p.maxHealth * 0.25) {
+    if (Math.random() < dt * 6) {
+      spawnParticles(world, p.x, p.y, 1, '#EF4444', 'spark', 65);
+    }
+    soundEngine.playLowHealthWarning();
+  } else if (p.health <= 35 && Math.random() < dt * 3.5) {
+    spawnParticles(world, p.x, p.y, 1, '#F59E0B', 'spark', 55);
+  }
+}
+
+function updateEnergyCells(world: GameWorld): void {
+  const p = world.player;
+  for (const cell of world.cells) {
+    if (cell.collected) continue;
+    const tier = BATTERY_TIERS[cell.batteryType];
+    const d = Math.hypot(p.x - cell.x, p.y - cell.y);
+    if (d < tier.pickupRadius) {
+      // Strictly mark collected immediately to prevent duplicate collection
+      cell.collected = true;
+      p.energy += cell.energyValue;
+      p.energyCells += 1;
+      world.totalCellsCollected += 1;
+      world.totalEnergyCollected += cell.energyValue;
+      world.score += cell.scoreBonus;
+      world.tutorialFlags.collectedCell = true;
+
+      soundEngine.playCellPickup(cell.batteryType);
+
+      // Glowing neon blue & cyan energy particle burst scaled by battery tier
+      const burstCount = cell.batteryType === 'large' ? 28 : cell.batteryType === 'medium' ? 20 : 14;
+      const burstSpeed = cell.batteryType === 'large' ? 165 : cell.batteryType === 'medium' ? 135 : 110;
+      spawnParticles(world, cell.x, cell.y, burstCount, tier.primaryColor, 'energy', burstSpeed);
+      spawnParticles(world, cell.x, cell.y, Math.ceil(burstCount * 0.5), '#BAE6FD', 'spark', burstSpeed * 0.75);
+      spawnRing(world, cell.x, cell.y, tier.primaryColor, cell.batteryType === 'large' ? 22 : 15);
+      if (cell.batteryType === 'large') {
+        spawnRing(world, cell.x, cell.y, '#67E8F9', 10);
+      }
+
+      addFloatingText(world, cell.x, cell.y - 16, `+${cell.energyValue} Energy`, tier.coreColor);
+      showToast(
+        world,
+        `${tier.label} collected (+${cell.energyValue} Energy · +${cell.scoreBonus} Score).`,
+        2.8,
+      );
+    }
+  }
+}
+
+function updateRepairKits(world: GameWorld): void {
+  const p = world.player;
+  if (p.health >= p.maxHealth) return;
+  for (const kit of world.repairKits) {
+    if (kit.collected) continue;
+    const d = Math.hypot(p.x - kit.x, p.y - kit.y);
+    if (d < 26) {
+      kit.collected = true;
+      world.score += 50;
+      soundEngine.playTerminal('repair');
+      const gained = healPlayer(world, kit.healAmount, kit.x, kit.y, 'REPAIR KIT');
+      showToast(world, `Repair Kit collected (+${gained} HP).`, 3.0);
+    }
+  }
+}
+
+function updateHazards(world: GameWorld, dt: number): void {
+  const p = world.player;
+  const px = p.x - p.width / 2;
+  const py = p.y - p.height / 2;
+
+  // 1. Electric Floors
+  for (const ef of world.electricFloors) {
+    const prevState = ef.state;
+    const cyclePos = (world.elapsed + ef.phaseOffset) % ef.cycleDuration;
+    const safeDuration = ef.cycleDuration - ef.activeDuration - ef.warningDuration;
+    const cx = (ef.col + ef.cols / 2) * TILE_SIZE;
+    const cy = (ef.row + ef.rows / 2) * TILE_SIZE;
+    const playerDist = Math.hypot(p.x - cx, p.y - cy);
+
+    if (cyclePos < safeDuration) {
+      ef.state = 'safe';
+    } else if (cyclePos < safeDuration + ef.warningDuration) {
+      ef.state = 'warning';
+      if (prevState !== 'warning' && playerDist < 200) {
+        soundEngine.playHazardWarning(1 - playerDist / 200);
+      }
+    } else {
+      ef.state = 'active';
+      if (prevState !== 'active' && playerDist < 185) {
+        soundEngine.playElectricShock((1 - playerDist / 185) * 0.42);
+      }
+      if (Math.random() < dt * 8) {
+        const rx = (ef.col + Math.random() * ef.cols) * TILE_SIZE;
+        const ry = (ef.row + Math.random() * ef.rows) * TILE_SIZE;
+        spawnParticles(world, rx, ry, 1, '#38BDF8', 'spark', 55);
+      }
+      if (
+        rectsOverlap(
+          px,
+          py,
+          p.width,
+          p.height,
+          ef.col * TILE_SIZE + 3,
+          ef.row * TILE_SIZE + 3,
+          ef.cols * TILE_SIZE - 6,
+          ef.rows * TILE_SIZE - 6,
+        )
+      ) {
+        applyDamage(world, ef.damage, cx, cy, 'SHOCK', 'shock');
+      }
+    }
+  }
+
+  // 2. Laser Barriers
+  for (const laser of world.lasers) {
+    if (!laser.enabled) {
+      laser.state = 'off';
+      continue;
+    }
+
+    const prevState = laser.state;
+    const lx = (laser.x1 + laser.x2) / 2;
+    const ly = (laser.y1 + laser.y2) / 2;
+    const playerDist = Math.hypot(p.x - lx, p.y - ly);
+
+    if (laser.timed) {
+      const cyclePos = (world.elapsed + laser.phaseOffset) % laser.cycleDuration;
+      const offDuration = laser.cycleDuration - laser.activeDuration - laser.warningDuration;
+      if (cyclePos < offDuration) {
+        laser.state = 'off';
+      } else if (cyclePos < offDuration + laser.warningDuration) {
+        laser.state = 'warning';
+        if (prevState !== 'warning' && playerDist < 220) {
+          soundEngine.playHazardWarning(1 - playerDist / 220);
+        }
+      } else {
+        laser.state = 'active';
+        if (prevState !== 'active' && playerDist < 210) {
+          soundEngine.playLaserZap((1 - playerDist / 210) * 0.45);
+        }
+      }
+    } else {
+      laser.state = 'active';
+    }
+
+    if (laser.state === 'active') {
+      const bx = Math.min(laser.x1, laser.x2) - (laser.orientation === 'vertical' ? 6 : 0);
+      const by = Math.min(laser.y1, laser.y2) - (laser.orientation === 'horizontal' ? 6 : 0);
+      const bw = laser.orientation === 'horizontal' ? Math.abs(laser.x2 - laser.x1) : 12;
+      const bh = laser.orientation === 'vertical' ? Math.abs(laser.y2 - laser.y1) : 12;
+      if (rectsOverlap(px, py, p.width, p.height, bx, by, bw, bh)) {
+        applyDamage(world, laser.damage, lx, ly, 'LASER', 'laser');
+      }
+    }
+  }
+
+  // 3. Falling Debris
+  for (const dz of world.debrisZones) {
+    const prevState = dz.state;
+    const cyclePos = (world.elapsed + dz.phaseOffset) % dz.cycleDuration;
+    const fallDuration = 0.28;
+    const impactDuration = 0.55;
+    const idleDuration = dz.cycleDuration - dz.warningDuration - fallDuration - impactDuration;
+    const playerDist = Math.hypot(p.x - dz.x, p.y - dz.y);
+
+    if (cyclePos < idleDuration) {
+      dz.state = 'idle';
+      dz.progress = 0;
+      dz.hasHitCurrentDrop = false;
+    } else if (cyclePos < idleDuration + dz.warningDuration) {
+      dz.state = 'warning';
+      dz.progress = (cyclePos - idleDuration) / dz.warningDuration;
+      dz.hasHitCurrentDrop = false;
+      if (prevState !== 'warning' && playerDist < 220) {
+        soundEngine.playHazardWarning(1 - playerDist / 220);
+      }
+    } else if (cyclePos < idleDuration + dz.warningDuration + fallDuration) {
+      dz.state = 'falling';
+      dz.progress = (cyclePos - idleDuration - dz.warningDuration) / fallDuration;
+      dz.fallY = (1 - dz.progress) * 140;
+    } else {
+      if (dz.state !== 'impact') {
+        dz.state = 'impact';
+        dz.impactTimer = impactDuration;
+        const distScale = Math.max(0.25, 1 - playerDist / 520);
+        soundEngine.playDebrisImpact(distScale);
+        world.screenShake = Math.max(world.screenShake, 4.5);
+        triggerCameraShake(world.camera, 4.4 * distScale, 0.26);
+        spawnParticles(world, dz.x, dz.y, 14, '#94A3B8', 'dust', 95);
+        spawnRing(world, dz.x, dz.y, '#CBD5E1', dz.radius * 0.4);
+      }
+      dz.progress = (cyclePos - idleDuration - dz.warningDuration - fallDuration) / impactDuration;
+      if (!dz.hasHitCurrentDrop && dz.progress < 0.35) {
+        if (playerDist < dz.radius + 8) {
+          dz.hasHitCurrentDrop = true;
+          applyDamage(world, dz.damage, dz.x, dz.y, 'DEBRIS', 'debris');
+        }
+      }
+    }
+  }
+
+  // 4. Malfunctioning Robot Machines (periodic arc pulse)
+  for (const mm of world.malfunctioningMachines) {
+    const prevState = mm.state;
+    const cyclePos = (world.elapsed + mm.phaseOffset) % mm.cycleDuration;
+    const idleDuration = mm.cycleDuration - mm.warningDuration - mm.burstDuration;
+    const playerDist = Math.hypot(p.x - mm.x, p.y - mm.y);
+
+    if (cyclePos < idleDuration) {
+      mm.state = 'idle';
+      mm.timer = 0;
+    } else if (cyclePos < idleDuration + mm.warningDuration) {
+      mm.state = 'warning';
+      mm.timer = (cyclePos - idleDuration) / mm.warningDuration;
+      if (prevState !== 'warning' && playerDist < 200) {
+        soundEngine.playHazardWarning(1 - playerDist / 200);
+      }
+      if (Math.random() < dt * 10) {
+        spawnParticles(world, mm.x, mm.y, 1, '#F59E0B', 'spark', 70);
+      }
+    } else {
+      mm.state = 'burst';
+      mm.timer = (cyclePos - idleDuration - mm.warningDuration) / mm.burstDuration;
+      if (prevState !== 'burst' && playerDist < 210) {
+        soundEngine.playElectricShock((1 - playerDist / 210) * 0.48);
+      }
+      if (Math.random() < dt * 24) {
+        spawnParticles(world, mm.x, mm.y, 1, '#F97316', 'spark', 130);
+      }
+      if (playerDist < mm.radius + 8) {
+        applyDamage(world, mm.damage, mm.x, mm.y, 'ARC SURGE', 'arc');
+      }
+    }
+  }
+}
