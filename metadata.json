@@ -1,0 +1,6 @@
+{
+  "name": "Facility 09",
+  "description": "Explore a forgotten robotics facility, collect energy cells, solve circuit puzzles, evade security drones, and restore facility power across two handcrafted levels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
