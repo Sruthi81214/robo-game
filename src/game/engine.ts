@@ -1,0 +1,387 @@
+import { DamageAudioKind, soundEngine } from './audio';
+import { createCamera, triggerCameraShake, updateCamera } from './camera';
+import { LEVELS, parseMapRows } from './levels';
+import {
+  BATTERY_TIERS,
+  CameraMode,
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
+  Direction,
+  EnemyRobot,
+  GameWorld,
+  GRID_COLS,
+  GRID_ROWS,
+  HudSnapshot,
+  InteractPrompt,
+  LevelDefinition,
+  LevelResult,
+  TILE_SIZE,
+  TileType,
+} from './types';
+
+export interface InputState {
+  up: boolean;
+  down: boolean;
+  left: boolean;
+  right: boolean;
+}
+
+function isWalkableTileType(tile: TileType | undefined): boolean {
+  return tile === 'floor' || tile === 'platform';
+}
+
+function resolveSafePickupPosition(
+  tiles: TileType[][],
+  col: number,
+  row: number,
+): { x: number; y: number } {
+  const c = Math.max(1, Math.min(GRID_COLS - 2, Math.floor(col)));
+  const r = Math.max(1, Math.min(GRID_ROWS - 2, Math.floor(row)));
+  if (isWalkableTileType(tiles[r]?.[c])) {
+    return { x: col * TILE_SIZE, y: row * TILE_SIZE };
+  }
+
+  for (let radius = 1; radius <= 3; radius++) {
+    for (let dr = -radius; dr <= radius; dr++) {
+      for (let dc = -radius; dc <= radius; dc++) {
+        if (Math.abs(dr) !== radius && Math.abs(dc) !== radius) continue;
+        const nc = c + dc;
+        const nr = r + dr;
+        if (nc >= 1 && nc < GRID_COLS - 1 && nr >= 1 && nr < GRID_ROWS - 1) {
+          if (isWalkableTileType(tiles[nr]?.[nc])) {
+            return { x: (nc + 0.5) * TILE_SIZE, y: (nr + 0.5) * TILE_SIZE };
+          }
+        }
+      }
+    }
+  }
+  return { x: (c + 0.5) * TILE_SIZE, y: (r + 0.5) * TILE_SIZE };
+}
+
+export function createGameWorld(levelId: number, cameraMode: CameraMode = 'follow'): GameWorld {
+  const level: LevelDefinition = LEVELS.find((l) => l.id === levelId) ?? LEVELS[0];
+  const tiles = parseMapRows(level.mapRows);
+  const spawnX = level.playerSpawn.x * TILE_SIZE;
+  const spawnY = level.playerSpawn.y * TILE_SIZE;
+
+  const world: GameWorld = {
+    level,
+    tiles,
+    player: {
+      x: spawnX,
+      y: spawnY,
+      vx: 0,
+      vy: 0,
+      width: 24,
+      height: 24,
+      facing: 'right',
+      facingAngle: 0,
+      walkCycle: 0,
+      idleTimer: 0,
+      moving: false,
+      health: 100,
+      maxHealth: 100,
+      invincibleTimer: 0,
+      hitFlashTimer: 0,
+      damageRecoil: 0,
+      energy: 0,
+      energyCells: 0,
+      interactFlash: 0,
+      stepTimer: 0,
+      knockbackX: 0,
+      knockbackY: 0,
+    },
+    cells: level.cells.map((c, idx) => {
+      const tier = BATTERY_TIERS[c.batteryType];
+      const safePos = resolveSafePickupPosition(tiles, c.col, c.row);
+      return {
+        id: c.id,
+        x: safePos.x,
+        y: safePos.y,
+        batteryType: c.batteryType,
+        energyValue: tier.energyValue,
+        scoreBonus: tier.scoreBonus,
+        collected: false,
+        bobOffset: idx * 1.35,
+        spinPhase: idx * 0.95,
+      };
+    }),
+    repairKits: level.repairKits.map((rk, idx) => ({
+      id: rk.id,
+      x: rk.col * TILE_SIZE,
+      y: rk.row * TILE_SIZE,
+      healAmount: rk.healAmount ?? 25,
+      collected: false,
+      bobOffset: idx * 2.1 + 0.6,
+    })),
+    switches: level.switches.map((s) => ({
+      id: s.id,
+      code: s.code,
+      label: s.label,
+      x: s.col * TILE_SIZE,
+      y: s.row * TILE_SIZE,
+      activated: false,
+      toggleable: Boolean(s.toggleable),
+      targetIds: [...s.targetIds],
+      color: s.color,
+    })),
+    doors: level.doors.map((d) => ({
+      id: d.id,
+      code: d.code,
+      col: d.col,
+      row: d.row,
+      cols: d.cols,
+      rows: d.rows,
+      open: false,
+      openProgress: 0,
+      color: d.color,
+      requiresGeneratorId: d.requiresGeneratorId,
+    })),
+    generators: level.generators.map((g) => ({
+      id: g.id,
+      label: g.label,
+      x: g.col * TILE_SIZE,
+      y: g.row * TILE_SIZE,
+      requiredEnergy: g.requiredEnergy,
+      insertedEnergy: 0,
+      activated: false,
+      spinAngle: 0,
+      powerPulse: 0,
+      unlockDoorIds: [...g.unlockDoorIds],
+      lightRadius: g.lightRadius,
+    })),
+    terminals: level.terminals.map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      label: t.label,
+      message: t.message,
+      x: t.col * TILE_SIZE,
+      y: t.row * TILE_SIZE,
+      used: false,
+      healAmount: t.healAmount,
+      scoreBonus: t.scoreBonus,
+    })),
+    electricFloors: level.electricFloors.map((ef) => ({
+      id: ef.id,
+      col: ef.col,
+      row: ef.row,
+      cols: ef.cols,
+      rows: ef.rows,
+      cycleDuration: ef.cycleDuration,
+      activeDuration: ef.activeDuration,
+      warningDuration: ef.warningDuration,
+      phaseOffset: ef.phaseOffset,
+      state: 'safe',
+      timer: 0,
+      damage: 15,
+    })),
+    lasers: level.lasers.map((l) => ({
+      id: l.id,
+      x1: l.col1 * TILE_SIZE,
+      y1: l.row1 * TILE_SIZE,
+      x2: l.col2 * TILE_SIZE,
+      y2: l.row2 * TILE_SIZE,
+      orientation: l.orientation,
+      enabled: true,
+      timed: l.timed,
+      cycleDuration: l.cycleDuration,
+      activeDuration: l.activeDuration,
+      warningDuration: l.warningDuration,
+      phaseOffset: l.phaseOffset,
+      state: 'active',
+      code: l.code,
+      color: l.color,
+      damage: 30,
+    })),
+    debrisZones: level.debrisZones.map((dz) => ({
+      id: dz.id,
+      x: dz.col * TILE_SIZE,
+      y: dz.row * TILE_SIZE,
+      radius: dz.radius,
+      cycleDuration: dz.cycleDuration,
+      warningDuration: dz.warningDuration,
+      phaseOffset: dz.phaseOffset,
+      state: 'idle',
+      progress: 0,
+      fallY: 0,
+      impactTimer: 0,
+      damage: 22,
+      hasHitCurrentDrop: false,
+    })),
+    malfunctioningMachines: level.malfunctioningMachines.map((mm) => ({
+      id: mm.id,
+      x: mm.col * TILE_SIZE,
+      y: mm.row * TILE_SIZE,
+      radius: mm.radius,
+      cycleDuration: mm.cycleDuration,
+      warningDuration: mm.warningDuration,
+      burstDuration: mm.burstDuration,
+      phaseOffset: mm.phaseOffset,
+      state: 'idle',
+      timer: 0,
+      damage: 18,
+    })),
+    enemies: level.enemies.map((e) => {
+      const wps = e.waypoints.map((w) => ({ x: w.col * TILE_SIZE, y: w.row * TILE_SIZE }));
+      const nextWp = wps[1] ?? wps[0];
+      const angle = Math.atan2(nextWp.y - wps[0].y, nextWp.x - wps[0].x);
+      return {
+        id: e.id,
+        x: wps[0].x,
+        y: wps[0].y,
+        width: 26,
+        height: 26,
+        waypoints: wps,
+        currentWaypoint: 1 % wps.length,
+        patrolSpeed: e.patrolSpeed,
+        chaseSpeed: e.chaseSpeed,
+        visionRange: e.visionRange,
+        visionAngle: (e.visionAngleDeg * Math.PI) / 180,
+        facingAngle: angle,
+        state: 'patrol',
+        alertTimer: 0,
+        loseSightTimer: 0,
+        lastKnownPlayerPos: null,
+        wheelPhase: 0,
+        damage: 25,
+      };
+    }),
+    conduits: level.conduits.map((c) => ({
+      id: c.id,
+      sourceType: c.sourceType,
+      sourceId: c.sourceId,
+      color: c.color,
+      points: c.points.map((p) => ({ x: p.col * TILE_SIZE, y: p.row * TILE_SIZE })),
+    })),
+    particles: [],
+    floatingTexts: [],
+    activePrompt: null,
+    score: 0,
+    timeRemaining: level.timeLimit,
+    elapsed: 0,
+    totalCellsCollected: 0,
+    totalEnergyCollected: 0,
+    totalEnergyInLevel: level.cells.reduce((sum, c) => sum + BATTERY_TIERS[c.batteryType].energyValue, 0),
+    screenShake: 0,
+    damageFlashTimer: 0,
+    powerSurgeTimer: 0,
+    fadeAlpha: 1,
+    toastText: level.id === 1 ? 'Sector 01 Online — Use WASD or Arrow Keys to explore.' : 'Sector 02 — Restore Sub-Generator 01, then Core Generator 02.',
+    toastTimer: 4.5,
+    tutorialFlags: {
+      moved: false,
+      collectedCell: false,
+      usedTerminal: false,
+      usedSwitch: false,
+    },
+    status: 'active',
+    camera: createCamera(level.id, spawnX, spawnY, cameraMode, CANVAS_WIDTH, CANVAS_HEIGHT),
+  };
+
+  soundEngine.setPowerLevel(0);
+  return world;
+}
+
+// =========================================================================
+// COLLISION & LINE OF SIGHT HELPERS
+// =========================================================================
+
+function isTileSolid(tile: TileType): boolean {
+  return tile === 'wall' || tile === 'glass' || tile === 'crate';
+}
+
+function isTileOpaque(tile: TileType): boolean {
+  return tile === 'wall' || tile === 'crate';
+}
+
+function rectsOverlap(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+): boolean {
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+function collidesWithWorld(world: GameWorld, cx: number, cy: number, w: number, h: number): boolean {
+  const left = cx - w / 2;
+  const top = cy - h / 2;
+  const right = cx + w / 2;
+  const bottom = cy + h / 2;
+
+  if (left < 0 || top < 0 || right > CANVAS_WIDTH || bottom > CANVAS_HEIGHT) {
+    return true;
+  }
+
+  const minCol = Math.floor(left / TILE_SIZE);
+  const maxCol = Math.floor((right - 0.01) / TILE_SIZE);
+  const minRow = Math.floor(top / TILE_SIZE);
+  const maxRow = Math.floor((bottom - 0.01) / TILE_SIZE);
+
+  for (let r = minRow; r <= maxRow; r++) {
+    for (let c = minCol; c <= maxCol; c++) {
+      if (r < 0 || r >= GRID_ROWS || c < 0 || c >= GRID_COLS) return true;
+      if (isTileSolid(world.tiles[r][c])) return true;
+    }
+  }
+
+  // Closed doors block movement
+  for (const door of world.doors) {
+    if (door.openProgress < 0.75) {
+      const dx = door.col * TILE_SIZE;
+      const dy = door.row * TILE_SIZE;
+      const dw = door.cols * TILE_SIZE;
+      const dh = door.rows * TILE_SIZE;
+      if (rectsOverlap(left, top, w, h, dx, dy, dw, dh)) {
+        return true;
+      }
+    }
+  }
+
+  // Solid generators & malfunctioning machines have small core hitboxes
+  for (const gen of world.generators) {
+    if (rectsOverlap(left, top, w, h, gen.x - 18, gen.y - 18, 36, 36)) {
+      return true;
+    }
+  }
+
+  for (const mm of world.malfunctioningMachines) {
+    if (rectsOverlap(left, top, w, h, mm.x - 14, mm.y - 14, 28, 28)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function hasLineOfSight(world: GameWorld, x1: number, y1: number, x2: number, y2: number): boolean {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dist = Math.hypot(dx, dy);
+  const steps = Math.max(4, Math.ceil(dist / 12));
+
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const px = x1 + dx * t;
+    const py = y1 + dy * t;
+    const c = Math.floor(px / TILE_SIZE);
+    const r = Math.floor(py / TILE_SIZE);
+    if (r < 0 || r >= GRID_ROWS || c < 0 || c >= GRID_COLS) return false;
+    if (isTileOpaque(world.tiles[r][c])) return false;
+
+    for (const door of world.doors) {
+      if (door.openProgress < 0.6) {
+        const rx = door.col * TILE_SIZE;
+        const ry = door.row * TILE_SIZE;
+        const rw = door.cols * TILE_SIZE;
+        const rh = door.rows * TILE_SIZE;
+        if (px >= rx && px <= rx + rw && py >= ry && py <= ry + rh) return false;
+      }
+    }
+  }
+  return true;
+}
