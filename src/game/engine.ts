@@ -385,3 +385,128 @@ function hasLineOfSight(world: GameWorld, x1: number, y1: number, x2: number, y2
   }
   return true;
 }
+
+// =========================================================================
+// PARTICLE & FX HELPERS
+// =========================================================================
+
+export function spawnParticles(
+  world: GameWorld,
+  x: number,
+  y: number,
+  count: number,
+  color: string,
+  kind: 'spark' | 'dust' | 'energy' = 'spark',
+  speed = 110,
+): void {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const mag = (0.35 + Math.random() * 0.75) * speed;
+    const maxLife = 0.25 + Math.random() * 0.45;
+    world.particles.push({
+      x,
+      y,
+      vx: Math.cos(angle) * mag,
+      vy: Math.sin(angle) * mag,
+      size: kind === 'dust' ? 3 + Math.random() * 4 : 2 + Math.random() * 2.5,
+      alpha: 1,
+      life: maxLife,
+      maxLife,
+      color,
+      kind,
+    });
+  }
+}
+
+export function spawnRing(world: GameWorld, x: number, y: number, color: string, size = 18): void {
+  world.particles.push({
+    x,
+    y,
+    vx: 0,
+    vy: 0,
+    size,
+    alpha: 0.9,
+    life: 0.55,
+    maxLife: 0.55,
+    color,
+    kind: 'ring',
+  });
+}
+
+export function addFloatingText(world: GameWorld, x: number, y: number, text: string, color: string): void {
+  world.floatingTexts.push({
+    x,
+    y,
+    vy: -32,
+    text,
+    color,
+    life: 1.35,
+    maxLife: 1.35,
+  });
+}
+
+function showToast(world: GameWorld, message: string, duration = 3.8): void {
+  world.toastText = message;
+  world.toastTimer = duration;
+}
+
+function applyDamage(
+  world: GameWorld,
+  amount: number,
+  sourceX: number,
+  sourceY: number,
+  label: string,
+  audioKind: DamageAudioKind = 'generic',
+): void {
+  const p = world.player;
+  if (p.invincibleTimer > 0 || world.status !== 'active') return;
+
+  p.health = Math.max(0, Math.min(p.maxHealth, p.health - amount));
+  p.invincibleTimer = 1.25;
+  p.hitFlashTimer = 0.32;
+  p.damageRecoil = 1;
+  world.damageFlashTimer = 0.38;
+  world.screenShake = Math.max(world.screenShake, 10);
+  triggerCameraShake(world.camera, 7.5, 0.32);
+
+  // Brief pushback away from hazard/enemy
+  const dx = p.x - sourceX;
+  const dy = p.y - sourceY;
+  const dist = Math.hypot(dx, dy) || 1;
+  p.knockbackX = (dx / dist) * 185;
+  p.knockbackY = (dy / dist) * 185;
+
+  soundEngine.playDamage(audioKind);
+  spawnParticles(world, p.x, p.y, 16, '#EF4444', 'spark', 150);
+  spawnParticles(world, p.x, p.y, 8, '#F59E0B', 'spark', 100);
+  addFloatingText(world, p.x, p.y - 18, `-${amount} HP · ${label}`, '#F87171');
+
+  if (p.health <= 0) {
+    world.status = 'lost';
+    world.loseReason = 'health';
+    triggerCameraShake(world.camera, 12.5, 0.55);
+    soundEngine.playExplosion(1);
+    soundEngine.playDefeat();
+    spawnParticles(world, p.x, p.y, 32, '#EF4444', 'spark', 200);
+    spawnRing(world, p.x, p.y, '#EF4444', 24);
+  } else if (p.health < p.maxHealth * 0.25) {
+    showToast(world, 'Low Health Warning — Locate a Repair Kit or Repair Station!', 4.0);
+  }
+}
+
+function healPlayer(world: GameWorld, amount: number, x: number, y: number, label: string): number {
+  const p = world.player;
+  const before = p.health;
+  p.health = Math.max(0, Math.min(p.maxHealth, p.health + amount));
+  const actual = p.health - before;
+  spawnParticles(world, p.x, p.y, 18, '#22C55E', 'energy', 95);
+  spawnRing(world, x, y, '#4ADE80', 14);
+  addFloatingText(
+    world,
+    x,
+    y - 20,
+    actual > 0 ? `+${actual} HP · ${label}` : 'HULL AT 100%',
+    '#4ADE80',
+  );
+  return actual;
+}
