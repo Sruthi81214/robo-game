@@ -201,6 +201,470 @@ class SoundEngine {
       this.droneFilter.frequency.setTargetAtTime(115 + this.powerLevel * 140, this.ctx.currentTime, 0.35);
     }
   }
+
+  // =========================================================================
+  // ADAPTIVE FACILITY BACKGROUND MUSIC (SINGLE-TRACK GUARANTEED)
+  // =========================================================================
+
+  public startMusic(levelId = 1): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    // Strictly stop any existing music session so two tracks can never overlap
+    this.stopMusic();
+
+    this.currentLevelTrack = levelId;
+    this.musicRunning = true;
+    this.musicPaused = false;
+    this.musicStep = 0;
+    this.musicSessionId++;
+    const session = this.musicSessionId;
+
+    if (this.musicGain) {
+      this.musicGain.gain.setTargetAtTime(this.settings.musicVolume * 0.42, ctx.currentTime, 0.15);
+    }
+
+    this.startAmbientDrone();
+
+    // Level 1: Mysterious D-minor/Dorian abandoned facility pulse
+    // Level 2: Deeper, tenser C-minor industrial reactor sequence
+    const bassSeq =
+      levelId === 2
+        ? [65.41, 65.41, 77.78, 65.41, 61.74, 65.41, 73.42, 58.27]
+        : [73.42, 73.42, 87.31, 73.42, 65.41, 65.41, 82.41, 69.3];
+    const arpSeq =
+      levelId === 2
+        ? [261.63, 311.13, 392.0, 349.23, 311.13, 293.66]
+        : [293.66, 349.23, 440.0, 392.0, 329.63, 293.66];
+    const stepMs = levelId === 2 ? 410 : 460;
+
+    this.musicInterval = window.setInterval(() => {
+      if (
+        session !== this.musicSessionId ||
+        !this.musicRunning ||
+        this.musicPaused ||
+        !this.ctx ||
+        !this.musicGain ||
+        this.settings.muted ||
+        this.settings.musicVolume <= 0.001 ||
+        this.ctx.state !== 'running'
+      ) {
+        return;
+      }
+
+      const now = this.ctx.currentTime;
+      const bassIdx = this.musicStep % bassSeq.length;
+
+      // 1. Deep metallic sub-pulse
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const env = this.ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(bassSeq[bassIdx], now);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(165 + this.powerLevel * 220, now);
+
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.linearRampToValueAtTime(0.24, now + 0.035);
+      env.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+
+      osc.connect(filter);
+      filter.connect(env);
+      env.connect(this.musicGain);
+      osc.start(now);
+      osc.stop(now + 0.41);
+
+      // 2. Haunting abandoned-facility metallic chime every 3rd or 4th beat
+      if (this.musicStep % 4 === 0 || (this.powerLevel > 0.45 && this.musicStep % 2 === 0)) {
+        const arpOsc = this.ctx.createOscillator();
+        const arpEnv = this.ctx.createGain();
+        const note = arpSeq[Math.floor(this.musicStep / 2) % arpSeq.length];
+        arpOsc.type = 'sine';
+        arpOsc.frequency.setValueAtTime(note * (this.powerLevel > 0.7 ? 1.5 : 1), now);
+
+        arpEnv.gain.setValueAtTime(0.001, now);
+        arpEnv.gain.linearRampToValueAtTime(0.065 + this.powerLevel * 0.055, now + 0.06);
+        arpEnv.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
+
+        arpOsc.connect(arpEnv);
+        arpEnv.connect(this.musicGain);
+        arpOsc.start(now);
+        arpOsc.stop(now + 1.1);
+      }
+
+      // 3. Soft industrial percussion tick on off-beats
+      if (this.sharedNoiseBuffer && this.musicStep % 2 === 1) {
+        const tick = this.ctx.createBufferSource();
+        tick.buffer = this.sharedNoiseBuffer;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = 'bandpass';
+        hp.frequency.setValueAtTime(levelId === 2 ? 2400 : 1850, now);
+        hp.Q.value = 5;
+
+        const tickEnv = this.ctx.createGain();
+        tickEnv.gain.setValueAtTime(0.001, now);
+        tickEnv.gain.linearRampToValueAtTime(0.032, now + 0.005);
+        tickEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+
+        tick.connect(hp);
+        hp.connect(tickEnv);
+        tickEnv.connect(this.musicGain);
+        tick.start(now);
+        tick.stop(now + 0.065);
+      }
+
+      this.musicStep++;
+    }, stepMs);
+  }
+
+  private startAmbientDrone(): void {
+    if (!this.ctx || !this.musicGain || this.droneOsc) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(this.currentLevelTrack === 2 ? 48.99 : 55.0, now);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(115 + this.powerLevel * 140, now);
+    filter.Q.value = 1.8;
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.085, now + 0.8);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.musicGain);
+    osc.start(now);
+
+    this.droneOsc = osc;
+    this.droneFilter = filter;
+    this.droneGain = gain;
+  }
+
+  private stopAmbientDrone(): void {
+    if (this.droneOsc && this.droneGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      try {
+        this.droneGain.gain.cancelScheduledValues(now);
+        this.droneGain.gain.setTargetAtTime(0.0001, now, 0.04);
+        this.droneOsc.stop(now + 0.14);
+      } catch {
+        // Ignore already-stopped oscillator
+      }
+    }
+    this.droneOsc = null;
+    this.droneFilter = null;
+    this.droneGain = null;
+  }
+
+  public pauseMusic(): void {
+    this.musicPaused = true;
+    if (this.musicGain && this.ctx) {
+      this.musicGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.08);
+    }
+  }
+
+  public resumeMusic(): void {
+    this.musicPaused = false;
+    if (this.musicGain && this.ctx && this.musicRunning) {
+      this.musicGain.gain.setTargetAtTime(this.settings.musicVolume * 0.42, this.ctx.currentTime, 0.12);
+    }
+  }
+
+  public stopMusic(): void {
+    this.musicRunning = false;
+    this.musicPaused = false;
+    this.musicSessionId++;
+    if (this.musicInterval !== null) {
+      window.clearInterval(this.musicInterval);
+      this.musicInterval = null;
+    }
+    this.stopAmbientDrone();
+  }
+
+  // =========================================================================
+  // SOUND EFFECTS — ALL GAMEPLAY EVENTS
+  // =========================================================================
+
+  /** 2. Robot walking & servo movement */
+  public playStep(): void {
+    if (!this.canPlay('step', 210)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    this.stepParity = !this.stepParity;
+    const baseFreq = this.stepParity ? 132 : 114;
+
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.055);
+
+    env.gain.setValueAtTime(0.09, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+
+    osc.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  /** 3. Energy battery collection */
+  public playCellPickup(tier: 'small' | 'medium' | 'large' = 'medium'): void {
+    if (!this.canPlay('cell', 80)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const notes =
+      tier === 'large'
+        ? [523.25, 659.25, 783.99, 1046.5, 1318.51]
+        : tier === 'medium'
+          ? [523.25, 659.25, 783.99, 1046.5]
+          : [587.33, 783.99, 1046.5];
+    const peakGain = tier === 'large' ? 0.25 : tier === 'medium' ? 0.22 : 0.19;
+
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = i >= notes.length - 1 ? 'triangle' : 'sine';
+      const t = now + i * 0.045;
+      osc.frequency.setValueAtTime(freq, t);
+      env.gain.setValueAtTime(0.001, t);
+      env.gain.linearRampToValueAtTime(peakGain, t + 0.015);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+
+      osc.connect(env);
+      env.connect(this.sfxGain!);
+      this.trackVoice(osc);
+      osc.start(t);
+      osc.stop(t + 0.24);
+    });
+  }
+
+  /** 4a. Partial generator cell insertion */
+  public playGeneratorCharge(): void {
+    if (!this.canPlay('gen_charge', 140)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.22);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(950, now);
+
+    env.gain.setValueAtTime(0.01, now);
+    env.gain.linearRampToValueAtTime(0.2, now + 0.04);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+
+    osc.connect(lp);
+    lp.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.28);
+  }
+
+  /** 4b. Generator full activation & power restoration */
+  public playGeneratorRestore(): void {
+    if (!this.canPlay('gen_restore', 250)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    // Turbine spin-up sweep
+    const sweep = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const sweepEnv = ctx.createGain();
+    sweep.type = 'sawtooth';
+    sweep.frequency.setValueAtTime(72, now);
+    sweep.frequency.exponentialRampToValueAtTime(460, now + 0.62);
+
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1100, now);
+
+    sweepEnv.gain.setValueAtTime(0.008, now);
+    sweepEnv.gain.linearRampToValueAtTime(0.24, now + 0.22);
+    sweepEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
+
+    sweep.connect(lp);
+    lp.connect(sweepEnv);
+    sweepEnv.connect(this.sfxGain);
+    this.trackVoice(sweep);
+    sweep.start(now);
+    sweep.stop(now + 0.82);
+
+    // Resonant power-grid online chord
+    [293.66, 369.99, 440.0, 587.33].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      const t = now + 0.34 + i * 0.05;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      env.gain.setValueAtTime(0.001, t);
+      env.gain.linearRampToValueAtTime(0.18, t + 0.06);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
+      osc.connect(env);
+      env.connect(this.sfxGain!);
+      this.trackVoice(osc);
+      osc.start(t);
+      osc.stop(t + 0.95);
+    });
+  }
+
+  /** 5a. Circuit switch toggle */
+  public playSwitch(): void {
+    if (!this.canPlay('switch', 120)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(300, now);
+    osc.frequency.setValueAtTime(520, now + 0.045);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1600, now);
+
+    env.gain.setValueAtTime(0.16, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+    osc.connect(lp);
+    lp.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  /** 5b. Terminal / repair / salvage interaction */
+  public playTerminal(kind: 'info' | 'repair' | 'salvage' = 'info'): void {
+    if (!this.canPlay('terminal', 150)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const pattern =
+      kind === 'repair'
+        ? [440, 554.37, 659.25]
+        : kind === 'salvage'
+          ? [330, 493.88, 659.25]
+          : [480, 640];
+
+    pattern.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      const t = now + i * 0.065;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      env.gain.setValueAtTime(0.17, t);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      osc.connect(env);
+      env.connect(this.sfxGain!);
+      this.trackVoice(osc);
+      osc.start(t);
+      osc.stop(t + 0.16);
+    });
+  }
+
+  /** 5c. Security blast door unlocking & sliding open */
+  public playDoorOpen(): void {
+    if (!this.canPlay('door_open', 260)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    // Mechanical hydraulic slide rumble
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const env = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(88, now);
+    osc.frequency.linearRampToValueAtTime(155, now + 0.3);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(360, now);
+    env.gain.setValueAtTime(0.18, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+
+    osc.connect(lp);
+    lp.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.38);
+
+    // Pneumatic air hiss using cached noise buffer
+    if (this.sharedNoiseBuffer) {
+      const hiss = ctx.createBufferSource();
+      hiss.buffer = this.sharedNoiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1400, now);
+      bp.Q.value = 1.5;
+
+      const hissEnv = ctx.createGain();
+      hissEnv.gain.setValueAtTime(0.09, now);
+      hissEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+      hiss.connect(bp);
+      bp.connect(hissEnv);
+      hissEnv.connect(this.sfxGain);
+      this.trackVoice(hiss);
+      hiss.start(now);
+      hiss.stop(now + 0.27);
+    }
+  }
+
+  /** 5d. Locked door / denied interaction feedback */
+  public playLockedDoor(): void {
+    if (!this.canPlay('locked_door', 650)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    [175, 130].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      const t = now + i * 0.085;
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(520, t);
+
+      env.gain.setValueAtTime(0.15, t);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+
+      osc.connect(lp);
+      lp.connect(env);
+      env.connect(this.sfxGain!);
+      this.trackVoice(osc);
+      osc.start(t);
+      osc.stop(t + 0.11);
+    });
+  }
+
+  public playDenied(): void {
+    this.playLockedDoor();
+  }
 }
 
 export const soundEngine = new SoundEngine();
