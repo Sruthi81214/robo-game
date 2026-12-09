@@ -204,3 +204,334 @@ export interface TerminalObj {
   scoreBonus?: number;
 }
 
+export interface ElectricFloorHazard {
+  id: string;
+  col: number;
+  row: number;
+  cols: number;
+  rows: number;
+  cycleDuration: number;
+  activeDuration: number;
+  warningDuration: number;
+  phaseOffset: number;
+  state: 'safe' | 'warning' | 'active';
+  timer: number;
+  damage: number;
+}
+
+export interface LaserHazard {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  orientation: 'horizontal' | 'vertical';
+  enabled: boolean; // disabled permanently/toggled by switch
+  timed: boolean;
+  cycleDuration: number;
+  activeDuration: number;
+  warningDuration: number;
+  phaseOffset: number;
+  state: 'off' | 'warning' | 'active';
+  code?: string;
+  color: string;
+  damage: number;
+}
+
+export interface FallingDebrisHazard {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  cycleDuration: number;
+  warningDuration: number;
+  phaseOffset: number;
+  state: 'idle' | 'warning' | 'falling' | 'impact';
+  progress: number; // 0..1 within current phase
+  fallY: number;
+  impactTimer: number;
+  damage: number;
+  hasHitCurrentDrop: boolean;
+}
+
+export interface MalfunctioningMachine {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  cycleDuration: number;
+  warningDuration: number;
+  burstDuration: number;
+  phaseOffset: number;
+  state: 'idle' | 'warning' | 'burst';
+  timer: number;
+  damage: number;
+}
+
+export interface EnemyRobot {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  waypoints: Vec2[];
+  currentWaypoint: number;
+  patrolSpeed: number;
+  chaseSpeed: number;
+  visionRange: number;
+  visionAngle: number; // half-angle in radians
+  facingAngle: number;
+  state: 'patrol' | 'alert' | 'chase' | 'return';
+  alertTimer: number;
+  loseSightTimer: number;
+  lastKnownPlayerPos: Vec2 | null;
+  wheelPhase: number;
+  damage: number;
+}
+
+export interface ConduitPath {
+  id: string;
+  points: Vec2[];
+  sourceType: 'switch' | 'generator';
+  sourceId: string;
+  color: string;
+}
+
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  kind: 'spark' | 'dust' | 'ring' | 'energy';
+}
+
+export interface FloatingText {
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+export interface InteractPrompt {
+  id: string;
+  x: number;
+  y: number;
+  label: string;
+  canAct: boolean;
+}
+
+export interface LevelDefinition {
+  id: number;
+  name: string;
+  sector: string;
+  difficulty: 'Tutorial' | 'Advanced';
+  description: string;
+  timeLimit: number;
+  mapRows: string[];
+  playerSpawn: Vec2;
+  cells: Array<{ id: string; col: number; row: number; batteryType: BatteryType }>;
+  repairKits: Array<{ id: string; col: number; row: number; healAmount?: number }>;
+  switches: Array<{
+    id: string;
+    code: string;
+    label: string;
+    col: number;
+    row: number;
+    toggleable?: boolean;
+    targetIds: string[];
+    color: string;
+  }>;
+  doors: Array<{
+    id: string;
+    code: string;
+    col: number;
+    row: number;
+    cols: number;
+    rows: number;
+    color: string;
+    requiresGeneratorId?: string;
+  }>;
+  generators: Array<{
+    id: string;
+    label: string;
+    col: number;
+    row: number;
+    requiredEnergy: number;
+    unlockDoorIds: string[];
+    lightRadius: number;
+  }>;
+  terminals: Array<{
+    id: string;
+    kind: 'info' | 'repair' | 'salvage';
+    label: string;
+    message: string;
+    col: number;
+    row: number;
+    healAmount?: number;
+    scoreBonus?: number;
+  }>;
+  electricFloors: Array<{
+    id: string;
+    col: number;
+    row: number;
+    cols: number;
+    rows: number;
+    cycleDuration: number;
+    activeDuration: number;
+    warningDuration: number;
+    phaseOffset: number;
+  }>;
+  lasers: Array<{
+    id: string;
+    col1: number;
+    row1: number;
+    col2: number;
+    row2: number;
+    orientation: 'horizontal' | 'vertical';
+    timed: boolean;
+    cycleDuration: number;
+    activeDuration: number;
+    warningDuration: number;
+    phaseOffset: number;
+    code?: string;
+    color: string;
+  }>;
+  debrisZones: Array<{
+    id: string;
+    col: number;
+    row: number;
+    radius: number;
+    cycleDuration: number;
+    warningDuration: number;
+    phaseOffset: number;
+  }>;
+  malfunctioningMachines: Array<{
+    id: string;
+    col: number;
+    row: number;
+    radius: number;
+    cycleDuration: number;
+    warningDuration: number;
+    burstDuration: number;
+    phaseOffset: number;
+  }>;
+  enemies: Array<{
+    id: string;
+    waypoints: Array<{ col: number; row: number }>;
+    patrolSpeed: number;
+    chaseSpeed: number;
+    visionRange: number;
+    visionAngleDeg: number;
+  }>;
+  conduits: Array<{
+    id: string;
+    points: Array<{ col: number; row: number }>;
+    sourceType: 'switch' | 'generator';
+    sourceId: string;
+    color: string;
+  }>;
+}
+
+export interface HudSnapshot {
+  levelId: number;
+  levelName: string;
+  sector: string;
+  score: number;
+  timeRemaining: number;
+  timeLimit: number;
+  health: number;
+  maxHealth: number;
+  energy: number;
+  energyCells: number;
+  energyDeposited: number;
+  totalEnergyRequired: number;
+  energyRequiredRemaining: number;
+  totalEnergyCollected: number;
+  totalEnergyInLevel: number;
+  totalCellsCollected: number;
+  totalCellsInLevel: number;
+  generatorsRestored: number;
+  totalGenerators: number;
+  objectiveText: string;
+  toastText: string | null;
+  enemiesAlerted: number;
+  damageFlash: boolean;
+  lowHealthWarning: boolean;
+  invincible: boolean;
+  powerSurgeActive: boolean;
+  cameraMode: CameraMode;
+  currentZoneName: string | null;
+}
+
+export interface LevelResult {
+  levelId: number;
+  levelName: string;
+  sector: string;
+  baseScore: number;
+  score: number;
+  completionTime: number;
+  timeRemaining: number;
+  timeLimit: number;
+  timeBonus: number;
+  healthRemaining: number;
+  maxHealth: number;
+  healthBonus: number;
+  cellsCollected: number;
+  totalCells: number;
+  energyCollected: number;
+  totalEnergyInLevel: number;
+  generatorsRestored: number;
+  totalGenerators: number;
+  reason?: 'health' | 'time';
+  isNewRecord?: boolean;
+}
+
+export interface GameWorld {
+  level: LevelDefinition;
+  tiles: TileType[][];
+  player: PlayerState;
+  cells: EnergyCell[];
+  repairKits: RepairKit[];
+  switches: SwitchObj[];
+  doors: DoorObj[];
+  generators: GeneratorObj[];
+  terminals: TerminalObj[];
+  electricFloors: ElectricFloorHazard[];
+  lasers: LaserHazard[];
+  debrisZones: FallingDebrisHazard[];
+  malfunctioningMachines: MalfunctioningMachine[];
+  enemies: EnemyRobot[];
+  conduits: ConduitPath[];
+  particles: Particle[];
+  floatingTexts: FloatingText[];
+  activePrompt: InteractPrompt | null;
+  score: number;
+  timeRemaining: number;
+  elapsed: number;
+  totalCellsCollected: number;
+  totalEnergyCollected: number;
+  totalEnergyInLevel: number;
+  screenShake: number;
+  damageFlashTimer: number;
+  powerSurgeTimer: number;
+  fadeAlpha: number;
+  toastText: string | null;
+  toastTimer: number;
+  tutorialFlags: {
+    moved: boolean;
+    collectedCell: boolean;
+    usedTerminal: boolean;
+    usedSwitch: boolean;
+  };
+  status: 'active' | 'won' | 'lost';
+  loseReason?: 'health' | 'time';
+  camera: CameraState;
+}
