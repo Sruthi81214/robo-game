@@ -800,6 +800,85 @@ export function triggerInteraction(world: GameWorld): void {
     action();
   }
 }
+
+// =========================================================================
+// MAIN UPDATE LOOP
+// =========================================================================
+
+export function updateGameWorld(world: GameWorld, input: InputState, rawDt: number): void {
+  const dt = Math.min(rawDt, 0.05);
+  if (world.status === 'active') {
+    world.elapsed += dt;
+  }
+
+  // Fade-in transition
+  if (world.fadeAlpha > 0) {
+    world.fadeAlpha = Math.max(0, world.fadeAlpha - dt * 2.4);
+  }
+
+  // Screen shake & flashes
+  if (world.screenShake > 0) world.screenShake = Math.max(0, world.screenShake - dt * 24);
+  if (world.damageFlashTimer > 0) world.damageFlashTimer = Math.max(0, world.damageFlashTimer - dt);
+  if (world.powerSurgeTimer > 0) world.powerSurgeTimer = Math.max(0, world.powerSurgeTimer - dt);
+  if (world.toastTimer > 0) {
+    world.toastTimer -= dt;
+    if (world.toastTimer <= 0) world.toastText = null;
+  }
+
+  // Particles & floating texts keep animating even on win/lose for crisp polish
+  updateParticles(world, dt);
+
+  // Doors smooth animation
+  for (const door of world.doors) {
+    const target = door.open ? 1 : 0;
+    door.openProgress += (target - door.openProgress) * Math.min(1, dt * 8);
+  }
+
+  // Generators spin animation
+  for (const gen of world.generators) {
+    if (gen.activated) {
+      gen.spinAngle += dt * 5.2;
+      gen.powerPulse = 0.5 + 0.5 * Math.sin(world.elapsed * 4.5);
+    } else if (gen.insertedEnergy > 0) {
+      gen.spinAngle += dt * (1.2 + (gen.insertedEnergy / Math.max(1, gen.requiredEnergy)) * 1.6);
+    }
+  }
+
+  if (world.status !== 'active') {
+    // Allow camera zoom/shake to settle smoothly without moving player or advancing timers
+    updateCamera(world.camera, world.level.id, world.player.x, world.player.y, 0, 0, dt);
+    return;
+  }
+
+  // Countdown timer
+  world.timeRemaining = Math.max(0, world.timeRemaining - dt);
+  if (world.timeRemaining <= 0) {
+    world.status = 'lost';
+    world.loseReason = 'time';
+    soundEngine.playDefeat();
+    updateCamera(world.camera, world.level.id, world.player.x, world.player.y, 0, 0, dt);
+    return;
+  }
+
+  updatePlayer(world, input, dt);
+  updateEnergyCells(world);
+  updateRepairKits(world);
+  updateHazards(world, dt);
+  updateEnemies(world, dt);
+  updateCamera(
+    world.camera,
+    world.level.id,
+    world.player.x,
+    world.player.y,
+    world.player.vx,
+    world.player.vy,
+    dt,
+  );
+
+  const { prompt } = findNearestInteractable(world);
+  world.activePrompt = prompt;
+}
+
 function updatePlayer(world: GameWorld, input: InputState, dt: number): void {
   const p = world.player;
   if (p.invincibleTimer > 0) p.invincibleTimer = Math.max(0, p.invincibleTimer - dt);
@@ -1157,4 +1236,267 @@ function updateHazards(world: GameWorld, dt: number): void {
       }
     }
   }
+}
+
+function updateEnemies(world: GameWorld, dt: number): void {
+  const p = world.player;
+
+  for (const bot of world.enemies) {
+    bot.wheelPhase += dt * 8;
+
+    // Vision detection
+    const dx = p.x - bot.x;
+    const dy = p.y - bot.y;
+    const dist = Math.hypot(dx, dy);
+    const angleToPlayer = Math.atan2(dy, dx);
+    let angleDiff = angleToPlayer - bot.facingAngle;
+    while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+    while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+    const inCone = dist < bot.visionRange && Math.abs(angleDiff) < bot.visionAngle;
+    const closeProximity = dist < 56;
+    const canSee = (inCone || closeProximity) && hasLineOfSight(world, bot.x, bot.y, p.x, p.y);
+
+    if (canSee) {
+      if (bot.state === 'patrol' || bot.state === 'return') {
+        soundEngine.playEnemyAlert();
+        addFloatingText(world, bot.x, bot.y - 22, 'DETECTED!', '#EF4444');
+      }
+      bot.state = 'chase';
+      bot.loseSightTimer = 2.6;
+      bot.lastKnownPlayerPos = { x: p.x, y: p.y };
+    } else if (bot.state === 'chase') {
+      bot.loseSightTimer -= dt;
+      if (bot.loseSightTimer <= 0) {
+        bot.state = 'return';
+        bot.lastKnownPlayerPos = null;
+      }
+    }
+
+    // Choose target & speed
+    let targetX = bot.x;
+    let targetY = bot.y;
+    let speed = bot.patrolSpeed;
+
+    if (bot.state === 'chase' && bot.lastKnownPlayerPos) {
+      targetX = bot.lastKnownPlayerPos.x;
+      targetY = bot.lastKnownPlayerPos.y;
+      speed = bot.chaseSpeed;
+      if (Math.hypot(targetX - bot.x, targetY - bot.y) < 12 && !canSee) {
+        bot.state = 'return';
+      }
+    } else {
+      const wp = bot.waypoints[bot.currentWaypoint];
+      targetX = wp.x;
+      targetY = wp.y;
+      speed = bot.patrolSpeed;
+      if (Math.hypot(targetX - bot.x, targetY - bot.y) < 10) {
+        bot.currentWaypoint = (bot.currentWaypoint + 1) % bot.waypoints.length;
+        bot.state = 'patrol';
+      }
+    }
+
+    const prevX = bot.x;
+    const prevY = bot.y;
+    moveEnemyToward(world, bot, targetX, targetY, speed, dt);
+
+    // Proximity-attenuated mechanical tread sound when sentry is nearby and moving
+    if (dist < 235 && Math.hypot(bot.x - prevX, bot.y - prevY) > 0.2) {
+      soundEngine.playEnemyMove(1 - dist / 235, bot.state === 'chase');
+    }
+
+    // Contact attack damage
+    if (Math.hypot(p.x - bot.x, p.y - bot.y) < 25) {
+      applyDamage(world, bot.damage, bot.x, bot.y, 'SENTRY', 'sentry');
+    }
+  }
+}
+
+function moveEnemyToward(
+  world: GameWorld,
+  bot: EnemyRobot,
+  tx: number,
+  ty: number,
+  speed: number,
+  dt: number,
+): void {
+  const dx = tx - bot.x;
+  const dy = ty - bot.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1) return;
+
+  const vx = (dx / dist) * speed;
+  const vy = (dy / dist) * speed;
+
+  // Smooth facing turn
+  const desiredAngle = Math.atan2(dy, dx);
+  let diff = desiredAngle - bot.facingAngle;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  bot.facingAngle += diff * Math.min(1, dt * 8);
+
+  const nx = bot.x + vx * dt;
+  const ny = bot.y + vy * dt;
+
+  if (!collidesWithWorld(world, nx, bot.y, bot.width, bot.height)) {
+    bot.x = nx;
+  }
+  if (!collidesWithWorld(world, bot.x, ny, bot.width, bot.height)) {
+    bot.y = ny;
+  }
+}
+
+function updateParticles(world: GameWorld, dt: number): void {
+  for (let i = world.particles.length - 1; i >= 0; i--) {
+    const pt = world.particles[i];
+    pt.life -= dt;
+    if (pt.life <= 0) {
+      world.particles.splice(i, 1);
+      continue;
+    }
+    if (pt.kind === 'ring') {
+      pt.size += dt * 115;
+      pt.alpha = pt.life / pt.maxLife;
+    } else {
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vx *= Math.pow(0.08, dt);
+      pt.vy *= Math.pow(0.08, dt);
+      pt.alpha = pt.life / pt.maxLife;
+    }
+  }
+
+  for (let i = world.floatingTexts.length - 1; i >= 0; i--) {
+    const ft = world.floatingTexts[i];
+    ft.life -= dt;
+    ft.y += ft.vy * dt;
+    if (ft.life <= 0) {
+      world.floatingTexts.splice(i, 1);
+    }
+  }
+}
+
+// =========================================================================
+// HUD & OBJECTIVE SNAPSHOT
+// =========================================================================
+
+export function getObjectiveText(world: GameWorld): string {
+  const restored = world.generators.filter((g) => g.activated).length;
+  const totalGens = world.generators.length;
+
+  if (world.level.id === 1) {
+    if (!world.tutorialFlags.collectedCell) {
+      return 'Move with WASD / Arrows and collect the Energy Battery ahead';
+    }
+    const swA = world.switches.find((s) => s.id === 'l1_swA');
+    if (swA && !swA.activated) {
+      return 'Cross the timed electric floor north and activate Switch A (press E)';
+    }
+    const swB = world.switches.find((s) => s.id === 'l1_swB');
+    if (swB && !swB.activated) {
+      return 'Evade the Security Drone in the East Lab and toggle Switch B (press E)';
+    }
+    const gen1 = world.generators[0];
+    const needed = gen1.requiredEnergy - gen1.insertedEnergy;
+    if (world.player.energy < needed) {
+      return `Collect ${needed - world.player.energy} more Energy for Primary Generator 01 (${gen1.insertedEnergy}/${gen1.requiredEnergy})`;
+    }
+    return `Deliver ${needed} Energy to Primary Generator 01 (bottom-right) and press E`;
+  }
+
+  // Level 2 dynamic objective
+  const gen1 = world.generators[0];
+  const gen2 = world.generators[1];
+  if (gen1 && !gen1.activated) {
+    const swA = world.switches.find((s) => s.id === 'l2_swA');
+    if (swA && !swA.activated) {
+      return 'Pass the West Cryo laser and activate Lab Bulkhead Switch A (E)';
+    }
+    return `Restore Sub-Generator 01 in North Lab (${gen1.insertedEnergy}/${gen1.requiredEnergy} Energy)`;
+  }
+  const swC = world.switches.find((s) => s.id === 'l2_swC');
+  if (swC && !swC.activated) {
+    return 'Activate Shield Cutoff Switch C in North-East Relay Bay (E)';
+  }
+  if (gen2 && !gen2.activated) {
+    return `Enter East Reactor via Door R and restore Core Generator 02 (${gen2.insertedEnergy}/${gen2.requiredEnergy} Energy · ${restored}/${totalGens} online)`;
+  }
+  return 'Facility power restored';
+}
+
+export function getHudSnapshot(world: GameWorld): HudSnapshot {
+  const restored = world.generators.filter((g) => g.activated).length;
+  const alerted = world.enemies.filter((e) => e.state === 'chase').length;
+  const totalEnergyRequired = world.generators.reduce((sum, g) => sum + g.requiredEnergy, 0);
+  const energyDeposited = world.generators.reduce(
+    (sum, g) => sum + (g.activated ? g.requiredEnergy : g.insertedEnergy),
+    0,
+  );
+  const unfulfilledByGenerators = Math.max(0, totalEnergyRequired - energyDeposited);
+  const energyRequiredRemaining = Math.max(0, unfulfilledByGenerators - world.player.energy);
+
+  return {
+    levelId: world.level.id,
+    levelName: world.level.name,
+    sector: world.level.sector,
+    score: world.score,
+    timeRemaining: Math.ceil(world.timeRemaining),
+    timeLimit: world.level.timeLimit,
+    health: world.player.health,
+    maxHealth: world.player.maxHealth,
+    energy: world.player.energy,
+    energyCells: world.player.energyCells,
+    energyDeposited,
+    totalEnergyRequired,
+    energyRequiredRemaining,
+    totalEnergyCollected: world.totalEnergyCollected,
+    totalEnergyInLevel: world.totalEnergyInLevel,
+    totalCellsCollected: world.totalCellsCollected,
+    totalCellsInLevel: world.cells.length,
+    generatorsRestored: restored,
+    totalGenerators: world.generators.length,
+    objectiveText: getObjectiveText(world),
+    toastText: world.toastText,
+    enemiesAlerted: alerted,
+    damageFlash: world.damageFlashTimer > 0,
+    lowHealthWarning: world.player.health > 0 && world.player.health < world.player.maxHealth * 0.25,
+    invincible: world.player.invincibleTimer > 0,
+    powerSurgeActive: world.powerSurgeTimer > 0,
+    cameraMode: world.camera.mode,
+    currentZoneName: world.camera.currentZoneName,
+  };
+}
+
+export function buildLevelResult(world: GameWorld): LevelResult {
+  const timeBonus = world.status === 'won' ? Math.round(world.timeRemaining * 10) : 0;
+  const healthBonus = world.status === 'won' ? world.player.health * 5 : 0;
+  const completionTime = Math.min(
+    world.level.timeLimit,
+    Math.max(1, Math.round(world.level.timeLimit - world.timeRemaining)),
+  );
+  return {
+    levelId: world.level.id,
+    levelName: world.level.name,
+    sector: world.level.sector,
+    baseScore: world.score,
+    score: world.score + timeBonus + healthBonus,
+    completionTime,
+    timeRemaining: Math.ceil(world.timeRemaining),
+    timeLimit: world.level.timeLimit,
+    timeBonus,
+    healthRemaining: world.player.health,
+    maxHealth: world.player.maxHealth,
+    healthBonus,
+    cellsCollected: world.totalCellsCollected,
+    totalCells: world.cells.length,
+    energyCollected: world.totalEnergyCollected,
+    totalEnergyInLevel: world.totalEnergyInLevel,
+    generatorsRestored: world.generators.filter((g) => g.activated).length,
+    totalGenerators: world.generators.length,
+    reason: world.loseReason,
+  };
+}
+
+export function directionLabel(dir: Direction): string {
+  return dir.toUpperCase();
 }
