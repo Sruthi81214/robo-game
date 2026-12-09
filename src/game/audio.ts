@@ -665,6 +665,397 @@ class SoundEngine {
   public playDenied(): void {
     this.playLockedDoor();
   }
+
+  /** 6a. Laser barrier zap / discharge */
+  public playLaserZap(gainScale = 1): void {
+    if (!this.canPlay('laser_zap', 240)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(980, now);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.2);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1200, now);
+    bp.Q.value = 2.2;
+
+    env.gain.setValueAtTime(0.26 * clamp01(gainScale), now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+    osc.connect(bp);
+    bp.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  /** 6b. Electric floor / arc surge shock */
+  public playElectricShock(gainScale = 1): void {
+    if (!this.canPlay('electric_shock', 240)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const vol = clamp01(gainScale);
+
+    // High-voltage crackle noise burst
+    if (this.sharedNoiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.sharedNoiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2200, now);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.24 * vol, now);
+      env.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+      noise.connect(hp);
+      hp.connect(env);
+      env.connect(this.sfxGain);
+      this.trackVoice(noise);
+      noise.start(now);
+      noise.stop(now + 0.24);
+    }
+
+    // Alternating 60Hz/240Hz electrical buzz
+    const buzz = ctx.createOscillator();
+    const bEnv = ctx.createGain();
+    buzz.type = 'square';
+    buzz.frequency.setValueAtTime(240, now);
+    buzz.frequency.setValueAtTime(120, now + 0.06);
+    buzz.frequency.setValueAtTime(300, now + 0.12);
+    bEnv.gain.setValueAtTime(0.16 * vol, now);
+    bEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+
+    buzz.connect(bEnv);
+    bEnv.connect(this.sfxGain);
+    this.trackVoice(buzz);
+    buzz.start(now);
+    buzz.stop(now + 0.23);
+  }
+
+  /** 6c. Explosion / heavy falling debris impact */
+  public playExplosion(intensity = 1): void {
+    if (!this.canPlay('explosion', 260)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const scale = clamp01(intensity);
+
+    // Deep impact sub-punch
+    const sub = ctx.createOscillator();
+    const subEnv = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(105, now);
+    sub.frequency.exponentialRampToValueAtTime(26, now + 0.34);
+    subEnv.gain.setValueAtTime(0.36 * scale, now);
+    subEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+
+    sub.connect(subEnv);
+    subEnv.connect(this.sfxGain);
+    this.trackVoice(sub);
+    sub.start(now);
+    sub.stop(now + 0.4);
+
+    // Filtered explosion rubble rumble
+    if (this.sharedNoiseBuffer) {
+      const rumble = ctx.createBufferSource();
+      rumble.buffer = this.sharedNoiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(620, now);
+      lp.frequency.exponentialRampToValueAtTime(120, now + 0.36);
+
+      const rEnv = ctx.createGain();
+      rEnv.gain.setValueAtTime(0.28 * scale, now);
+      rEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+
+      rumble.connect(lp);
+      lp.connect(rEnv);
+      rEnv.connect(this.sfxGain);
+      this.trackVoice(rumble);
+      rumble.start(now);
+      rumble.stop(now + 0.4);
+    }
+  }
+
+  public playDebrisImpact(distanceScale = 1): void {
+    this.playExplosion(Math.max(0.28, distanceScale * 0.85));
+  }
+
+  /** 6d. Proximity-scoped hazard warning beep */
+  public playHazardWarning(distanceScale = 0.7): void {
+    if (!this.canPlay('hazard_warn', 780)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const vol = Math.max(0.15, clamp01(distanceScale)) * 0.13;
+
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(740, now);
+    osc.frequency.setValueAtTime(880, now + 0.055);
+    env.gain.setValueAtTime(vol, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+
+    osc.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  /** 7a. Enemy security robot movement whir (proximity-attenuated) */
+  public playEnemyMove(distanceScale: number, chasing = false): void {
+    if (!this.canPlay('enemy_move', chasing ? 320 : 520)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const vol = clamp01(distanceScale) * (chasing ? 0.12 : 0.075);
+    if (vol < 0.01) return;
+
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const env = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(chasing ? 115 : 82, now);
+    osc.frequency.linearRampToValueAtTime(chasing ? 96 : 70, now + 0.11);
+
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(280, now);
+
+    env.gain.setValueAtTime(vol, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+
+    osc.connect(lp);
+    lp.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  /** 7b. Enemy robot detection alert */
+  public playEnemyAlert(): void {
+    if (!this.canPlay('enemy_alert', 550)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    [660, 920].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      const t = now + i * 0.075;
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(freq, t);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(1900, t);
+
+      env.gain.setValueAtTime(0.16, t);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+
+      osc.connect(lp);
+      lp.connect(env);
+      env.connect(this.sfxGain!);
+      this.trackVoice(osc);
+      osc.start(t);
+      osc.stop(t + 0.1);
+    });
+  }
+
+  /** 7c. Enemy robot attack strike */
+  public playEnemyAttack(): void {
+    if (!this.canPlay('enemy_attack', 260)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(64, now + 0.22);
+
+    env.gain.setValueAtTime(0.3, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+    osc.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+
+  /** 8a. Player damage routed by real hazard/enemy source */
+  public playDamage(kind: DamageAudioKind = 'generic'): void {
+    if (kind === 'laser') {
+      this.playLaserZap(1);
+      return;
+    }
+    if (kind === 'shock' || kind === 'arc') {
+      this.playElectricShock(1);
+      return;
+    }
+    if (kind === 'sentry') {
+      this.playEnemyAttack();
+      return;
+    }
+    if (kind === 'debris') {
+      this.playExplosion(1);
+      return;
+    }
+
+    if (!this.canPlay('damage', 220)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(195, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.25);
+
+    env.gain.setValueAtTime(0.3, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+
+    osc.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+
+  /** 8b. Low-health warning double pulse */
+  public playLowHealthWarning(): void {
+    if (!this.canPlay('low_hp', 2400)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    [520, 440].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      const t = now + i * 0.14;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      env.gain.setValueAtTime(0.11, t);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+      osc.connect(env);
+      env.connect(this.sfxGain!);
+      this.trackVoice(osc);
+      osc.start(t);
+      osc.stop(t + 0.12);
+    });
+  }
+
+  /** 9a. Sector / level completion fanfare */
+  public playLevelComplete(): void {
+    if (!this.canPlay('level_complete', 400)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const melody = [392.0, 493.88, 587.33, 783.99];
+    melody.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      const t = now + i * 0.105;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      env.gain.setValueAtTime(0.001, t);
+      env.gain.linearRampToValueAtTime(0.24, t + 0.02);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+      osc.connect(env);
+      env.connect(this.sfxGain!);
+      this.trackVoice(osc);
+      osc.start(t);
+      osc.stop(t + 0.45);
+    });
+  }
+
+  /** 9b. Final full-facility victory fanfare */
+  public playVictory(): void {
+    if (!this.canPlay('victory', 400)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const melody = [392.0, 493.88, 587.33, 783.99, 987.77];
+    melody.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      const t = now + i * 0.11;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      env.gain.setValueAtTime(0.001, t);
+      env.gain.linearRampToValueAtTime(0.25, t + 0.025);
+      env.gain.exponentialRampToValueAtTime(0.001, t + (i === 4 ? 0.85 : 0.4));
+      osc.connect(env);
+      env.connect(this.sfxGain!);
+      this.trackVoice(osc);
+      osc.start(t);
+      osc.stop(t + (i === 4 ? 0.9 : 0.44));
+    });
+  }
+
+  /** 10. Game over & defeat power-down sound */
+  public playDefeat(): void {
+    if (!this.canPlay('defeat', 400)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const notes = [293.66, 261.63, 220.0, 146.83];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const lp = ctx.createBiquadFilter();
+      const env = ctx.createGain();
+      const t = now + i * 0.15;
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(580 - i * 80, t);
+      env.gain.setValueAtTime(0.2, t);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+
+      osc.connect(lp);
+      lp.connect(env);
+      env.connect(this.sfxGain!);
+      this.trackVoice(osc);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
+
+  /** UI preview ping when user adjusts SFX volume slider */
+  public playUiTestPing(): void {
+    if (!this.canPlay('ui_ping', 160)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    env.gain.setValueAtTime(0.16, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(env);
+    env.connect(this.sfxGain);
+    this.trackVoice(osc);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
 }
 
 export const soundEngine = new SoundEngine();
