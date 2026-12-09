@@ -510,3 +510,293 @@ function healPlayer(world: GameWorld, amount: number, x: number, y: number, labe
   );
   return actual;
 }
+
+// =========================================================================
+// INTERACTION SYSTEM (E KEY)
+// =========================================================================
+
+function findNearestInteractable(world: GameWorld): {
+  prompt: InteractPrompt | null;
+  action: (() => void) | null;
+} {
+  const p = world.player;
+  const maxDist = 56;
+  let bestDist = maxDist;
+  let bestPrompt: InteractPrompt | null = null;
+  let bestAction: (() => void) | null = null;
+
+  // 1. Generators
+  for (const gen of world.generators) {
+    const d = Math.hypot(p.x - gen.x, p.y - gen.y);
+    if (d < bestDist && !gen.activated) {
+      bestDist = d;
+      const needed = gen.requiredEnergy - gen.insertedEnergy;
+      const canDeposit = p.energy > 0;
+      const depositPreview = Math.min(p.energy, needed);
+      const label =
+        p.energy >= needed
+          ? `Restore ${gen.label} (${needed} Energy)`
+          : p.energy > 0
+            ? `Transfer +${depositPreview} Energy (${gen.insertedEnergy + depositPreview}/${gen.requiredEnergy})`
+            : `Needs ${needed} Energy (${gen.insertedEnergy}/${gen.requiredEnergy})`;
+
+      bestPrompt = {
+        id: gen.id,
+        x: gen.x,
+        y: gen.y - 32,
+        label,
+        canAct: canDeposit,
+      };
+      bestAction = () => interactWithGenerator(world, gen.id);
+    }
+  }
+
+  // 2. Switches
+  for (const sw of world.switches) {
+    const d = Math.hypot(p.x - sw.x, p.y - sw.y);
+    if (d < bestDist && (!sw.activated || sw.toggleable)) {
+      bestDist = d;
+      bestPrompt = {
+        id: sw.id,
+        x: sw.x,
+        y: sw.y - 24,
+        label: sw.activated ? `Reset ${sw.label}` : `Activate ${sw.label}`,
+        canAct: true,
+      };
+      bestAction = () => interactWithSwitch(world, sw.id);
+    }
+  }
+
+  // 3. Terminals / Repair Stations / Damaged Machines
+  for (const term of world.terminals) {
+    const d = Math.hypot(p.x - term.x, p.y - term.y);
+    const usable = term.kind === 'info' || !term.used;
+    if (d < bestDist && usable) {
+      bestDist = d;
+      const label =
+        term.kind === 'info'
+          ? `Read ${term.label}`
+          : term.kind === 'repair'
+            ? `Use ${term.label} (+${term.healAmount ?? 35} HP)`
+            : `Salvage ${term.label}`;
+      bestPrompt = {
+        id: term.id,
+        x: term.x,
+        y: term.y - 24,
+        label,
+        canAct: true,
+      };
+      bestAction = () => interactWithTerminal(world, term.id);
+    }
+  }
+
+  // 4. Locked Security Doors (provides interactive locked feedback when tested)
+  if (!bestPrompt) {
+    for (const door of world.doors) {
+      if (door.open || door.openProgress >= 0.75) continue;
+      const cx = (door.col + door.cols / 2) * TILE_SIZE;
+      const cy = (door.row + door.rows / 2) * TILE_SIZE;
+      const d = Math.hypot(p.x - cx, p.y - cy);
+      if (d < 62) {
+        const hint = door.requiresGeneratorId
+          ? `Door ${door.code} Sealed · Restore Generator 01`
+          : `Door ${door.code} Locked · Toggle Switch ${door.code}`;
+        bestPrompt = {
+          id: door.id,
+          x: cx,
+          y: cy - 26,
+          label: hint,
+          canAct: false,
+        };
+        bestAction = () => {
+          soundEngine.playLockedDoor();
+          addFloatingText(world, cx, cy - 18, `DOOR ${door.code} LOCKED`, door.color);
+          showToast(world, hint, 3.2);
+        };
+        break;
+      }
+    }
+  }
+
+  return { prompt: bestPrompt, action: bestAction };
+}
+
+function interactWithSwitch(world: GameWorld, switchId: string): void {
+  const sw = world.switches.find((s) => s.id === switchId);
+  if (!sw) return;
+
+  sw.activated = sw.toggleable ? !sw.activated : true;
+  world.tutorialFlags.usedSwitch = true;
+  world.player.interactFlash = 0.25;
+  world.score += 100;
+  soundEngine.playSwitch();
+  spawnParticles(world, sw.x, sw.y, 14, sw.color, 'spark', 110);
+  spawnRing(world, sw.x, sw.y, sw.color, 12);
+
+  let openedDoor = false;
+  let toggledLaser = false;
+
+  for (const targetId of sw.targetIds) {
+    const door = world.doors.find((d) => d.id === targetId);
+    if (door) {
+      door.open = sw.activated;
+      openedDoor = true;
+      const cx = (door.col + door.cols / 2) * TILE_SIZE;
+      const cy = (door.row + door.rows / 2) * TILE_SIZE;
+      spawnParticles(world, cx, cy, 16, door.color, 'spark', 120);
+      addFloatingText(world, cx, cy - 16, `DOOR ${door.code} UNLOCKED`, door.color);
+    }
+    const laser = world.lasers.find((l) => l.id === targetId);
+    if (laser) {
+      laser.enabled = !sw.activated;
+      if (!laser.enabled) laser.state = 'off';
+      toggledLaser = true;
+      const lx = (laser.x1 + laser.x2) / 2;
+      const ly = (laser.y1 + laser.y2) / 2;
+      spawnParticles(world, lx, ly, 16, laser.color, 'spark', 120);
+      addFloatingText(world, lx, ly - 16, `LASER ${laser.code ?? ''} DISABLED`, '#38BDF8');
+    }
+  }
+
+  if (openedDoor) soundEngine.playDoorOpen();
+  addFloatingText(world, sw.x, sw.y - 20, `${sw.label} ON +100`, sw.color);
+  showToast(
+    world,
+    openedDoor && toggledLaser
+      ? `${sw.label} activated — Security Door unlocked & Laser disabled.`
+      : openedDoor
+        ? `${sw.label} activated — Security Door ${sw.code} unsealed.`
+        : `${sw.label} activated — Laser Barrier ${sw.code} offline.`,
+  );
+}
+
+function interactWithTerminal(world: GameWorld, termId: string): void {
+  const term = world.terminals.find((t) => t.id === termId);
+  if (!term) return;
+
+  world.player.interactFlash = 0.25;
+  soundEngine.playTerminal(term.kind);
+
+  if (term.kind === 'info') {
+    world.tutorialFlags.usedTerminal = true;
+    if (!term.used && term.scoreBonus) {
+      world.score += term.scoreBonus;
+      addFloatingText(world, term.x, term.y - 20, `LOG READ +${term.scoreBonus}`, '#38BDF8');
+    }
+    term.used = true;
+    showToast(world, term.message, 6.0);
+    spawnRing(world, term.x, term.y, '#38BDF8', 12);
+    return;
+  }
+
+  if (term.kind === 'repair' && !term.used) {
+    const heal = term.healAmount ?? 35;
+    healPlayer(world, heal, term.x, term.y, 'REPAIR STATION');
+    term.used = true;
+    if (term.scoreBonus) world.score += term.scoreBonus;
+    showToast(world, term.message);
+    return;
+  }
+
+  if (term.kind === 'salvage' && !term.used) {
+    term.used = true;
+    const bonus = term.scoreBonus ?? 150;
+    world.score += bonus;
+    spawnParticles(world, term.x, term.y, 16, '#E89A2C', 'spark', 120);
+    addFloatingText(world, term.x, term.y - 20, `SALVAGED +${bonus}`, '#E89A2C');
+    showToast(world, term.message);
+  }
+}
+
+function interactWithGenerator(world: GameWorld, genId: string): void {
+  const gen = world.generators.find((g) => g.id === genId);
+  if (!gen || gen.activated) return;
+
+  const needed = gen.requiredEnergy - gen.insertedEnergy;
+  if (world.player.energy <= 0) {
+    soundEngine.playDenied();
+    addFloatingText(world, gen.x, gen.y - 28, `NEED ${needed} ENERGY`, '#38BDF8');
+    showToast(world, `Collect ${needed} more Energy from facility batteries to power ${gen.label}.`);
+    return;
+  }
+
+  const toInsert = Math.min(world.player.energy, needed);
+  world.player.energy -= toInsert;
+  if (world.player.energy <= 0) {
+    world.player.energyCells = 0;
+  }
+  gen.insertedEnergy += toInsert;
+  world.player.interactFlash = 0.35;
+
+  if (gen.insertedEnergy < gen.requiredEnergy) {
+    soundEngine.playGeneratorCharge();
+    const chargeScore = Math.round(toInsert * 4);
+    world.score += chargeScore;
+    spawnParticles(world, gen.x, gen.y, 16, '#22D3EE', 'energy', 120);
+    spawnRing(world, gen.x, gen.y, '#38BDF8', 16);
+    const rem = gen.requiredEnergy - gen.insertedEnergy;
+    addFloatingText(
+      world,
+      gen.x,
+      gen.y - 26,
+      `+${toInsert} ENERGY (${gen.insertedEnergy}/${gen.requiredEnergy})`,
+      '#22D3EE',
+    );
+    showToast(world, `${gen.label}: ${rem} more Energy required.`);
+    return;
+  }
+
+  // GENERATOR ONLINE!
+  gen.activated = true;
+  gen.powerPulse = 1;
+  world.score += 500;
+  world.powerSurgeTimer = 0.8;
+  world.screenShake = Math.max(world.screenShake, 7);
+  triggerCameraShake(world.camera, 6.2, 0.42);
+
+  soundEngine.playGeneratorRestore();
+  spawnParticles(world, gen.x, gen.y, 34, '#22C55E', 'energy', 180);
+  spawnParticles(world, gen.x, gen.y, 20, '#F59E0B', 'spark', 150);
+  spawnRing(world, gen.x, gen.y, '#22C55E', 24);
+  addFloatingText(world, gen.x, gen.y - 28, `${gen.label} ONLINE +500`, '#4ADE80');
+
+  // Unlock sequence doors if any
+  for (const doorId of gen.unlockDoorIds) {
+    const door = world.doors.find((d) => d.id === doorId);
+    if (door) {
+      door.open = true;
+      soundEngine.playDoorOpen();
+      triggerCameraShake(world.camera, 3.0, 0.22);
+      const cx = (door.col + door.cols / 2) * TILE_SIZE;
+      const cy = (door.row + door.rows / 2) * TILE_SIZE;
+      spawnParticles(world, cx, cy, 24, '#22C55E', 'energy', 140);
+      addFloatingText(world, cx, cy - 18, `REACTOR DOOR ${door.code} UNSEALED`, '#4ADE80');
+    }
+  }
+
+  // Update adaptive music brightness
+  const restoredCount = world.generators.filter((g) => g.activated).length;
+  soundEngine.setPowerLevel(restoredCount / world.generators.length);
+
+  // Check victory
+  if (restoredCount === world.generators.length) {
+    world.status = 'won';
+    const hasNext = LEVELS.some((l) => l.id === world.level.id + 1);
+    if (hasNext) {
+      soundEngine.playLevelComplete();
+    } else {
+      soundEngine.playVictory();
+    }
+    showToast(world, `${world.level.sector} power fully restored!`);
+  } else {
+    showToast(world, `${gen.label} online — Reactor Blast Door unsealed!`, 5.0);
+  }
+}
+
+export function triggerInteraction(world: GameWorld): void {
+  if (world.status !== 'active') return;
+  const { action } = findNearestInteractable(world);
+  if (action) {
+    action();
+  }
+}
