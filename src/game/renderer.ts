@@ -742,3 +742,239 @@ function drawMalfunctioningMachine(ctx: CanvasRenderingContext2D, mm: Malfunctio
 
   ctx.restore();
 }
+
+function drawEnemyRobot(ctx: CanvasRenderingContext2D, bot: EnemyRobot, elapsed: number): void {
+  ctx.save();
+  ctx.translate(bot.x, bot.y);
+
+  // Vision cone
+  const isChasing = bot.state === 'chase';
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.arc(0, 0, bot.visionRange, bot.facingAngle - bot.visionAngle, bot.facingAngle + bot.visionAngle);
+  ctx.closePath();
+  const coneGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, bot.visionRange);
+  if (isChasing) {
+    coneGrad.addColorStop(0, 'rgba(239, 68, 68, 0.32)');
+    coneGrad.addColorStop(1, 'rgba(239, 68, 68, 0.02)');
+  } else {
+    coneGrad.addColorStop(0, 'rgba(245, 158, 11, 0.22)');
+    coneGrad.addColorStop(1, 'rgba(245, 158, 11, 0.01)');
+  }
+  ctx.fillStyle = coneGrad;
+  ctx.fill();
+  ctx.restore();
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  ctx.beginPath();
+  ctx.ellipse(0, 12, 13, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Chassis rotated along facing angle
+  ctx.save();
+  ctx.rotate(bot.facingAngle);
+
+  // Side treads
+  const treadShift = Math.sin(bot.wheelPhase) * 1.5;
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(-12, -14, 24, 5);
+  ctx.fillRect(-12, 9, 24, 5);
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(-8 + treadShift, -13, 4, 3);
+  ctx.fillRect(2 + treadShift, -13, 4, 3);
+  ctx.fillRect(-8 + treadShift, 10, 4, 3);
+  ctx.fillRect(2 + treadShift, 10, 4, 3);
+
+  // Heavy security hull
+  ctx.fillStyle = isChasing ? '#451A1A' : '#26303D';
+  ctx.beginPath();
+  ctx.roundRect(-12, -10, 24, 20, 4);
+  ctx.fill();
+  ctx.strokeStyle = isChasing ? '#EF4444' : '#94A3B8';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Forward optical scanner visor
+  ctx.fillStyle = isChasing ? '#FF4D4D' : '#F59E0B';
+  ctx.shadowColor = isChasing ? '#EF4444' : '#F59E0B';
+  ctx.shadowBlur = 8;
+  ctx.fillRect(7, -6, 5, 12);
+  ctx.shadowBlur = 0;
+  ctx.restore();
+
+  // Alert exclamation indicator above sentry when chasing
+  if (isChasing) {
+    const bounce = Math.sin(elapsed * 16) * 2;
+    ctx.fillStyle = '#EF4444';
+    ctx.font = '700 15px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('!', 0, -22 + bounce);
+  }
+
+  ctx.restore();
+}
+
+function drawRepairKit(
+  ctx: CanvasRenderingContext2D,
+  kit: RepairKit,
+  elapsed: number,
+  needed: boolean,
+): void {
+  const bob = Math.sin(elapsed * 3.8 + kit.bobOffset) * 2.5;
+  ctx.save();
+  ctx.translate(kit.x, kit.y + bob);
+
+  // Soft neon green healing aura
+  const auraAlpha = needed ? 0.42 : 0.22;
+  const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, 19);
+  grad.addColorStop(0, `rgba(34, 197, 94, ${auraAlpha})`);
+  grad.addColorStop(1, 'rgba(34, 197, 94, 0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, 19, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Metallic med-pack case
+  ctx.fillStyle = '#18242E';
+  ctx.beginPath();
+  ctx.roundRect(-10, -8, 20, 16, 3);
+  ctx.fill();
+  ctx.strokeStyle = needed ? '#4ADE80' : '#22C55E';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Top carry handle
+  ctx.strokeStyle = '#94A3B8';
+  ctx.lineWidth = 1.4;
+  ctx.strokeRect(-4, -11, 8, 3);
+
+  // Neon green cross
+  ctx.fillStyle = '#4ADE80';
+  ctx.shadowColor = '#22C55E';
+  ctx.shadowBlur = needed ? 8 : 4;
+  ctx.fillRect(-2, -5.5, 4, 11);
+  ctx.fillRect(-5.5, -2, 11, 4);
+  ctx.shadowBlur = 0;
+
+  ctx.restore();
+}
+
+function drawPlayerRobot(ctx: CanvasRenderingContext2D, world: GameWorld): void {
+  const p = world.player;
+  const isHitFlashing = p.hitFlashTimer > 0 && Math.floor(p.hitFlashTimer * 28) % 2 === 0;
+  const isInvincible = p.invincibleTimer > 0;
+
+  ctx.save();
+  ctx.translate(p.x, p.y);
+
+  // Invincibility translucent flicker (keeps robot visible while signaling active i-frames)
+  if (isInvincible && !isHitFlashing) {
+    ctx.globalAlpha = Math.floor(p.invincibleTimer * 18) % 2 === 0 ? 0.48 : 0.92;
+  }
+
+  const bob = p.moving ? Math.abs(Math.sin(p.walkCycle)) * -2.5 : Math.sin(p.idleTimer * 3.2) * 1.2;
+
+  // Soft shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  ctx.beginPath();
+  ctx.ellipse(0, 12, 12, 5.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Temporary invincibility protective shimmer ring
+  if (isInvincible) {
+    ctx.strokeStyle = isHitFlashing ? 'rgba(239, 68, 68, 0.85)' : 'rgba(56, 189, 248, 0.55)';
+    ctx.lineWidth = isHitFlashing ? 2.4 : 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 21 + Math.sin(world.elapsed * 22) * 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Damage recoil jolt & slight tilt animation when hit
+  if (p.damageRecoil > 0.01) {
+    const jolt = Math.sin(p.damageRecoil * Math.PI * 3) * 0.22 * p.damageRecoil;
+    ctx.rotate(jolt);
+    ctx.scale(1 + p.damageRecoil * 0.14, 1 - p.damageRecoil * 0.12);
+  }
+
+  // Articulated legs / wheels walking animation
+  const legSwing = p.moving ? Math.sin(p.walkCycle) * 4 : 0;
+  ctx.fillStyle = isHitFlashing ? '#991B1B' : '#334155';
+  ctx.fillRect(-9, 6 + legSwing * 0.4, 6, 7);
+  ctx.fillRect(3, 6 - legSwing * 0.4, 6, 7);
+
+  // Main robot torso (compact exploration droid)
+  ctx.translate(0, bob);
+
+  // Interaction glow ring when pressing E
+  if (p.interactFlash > 0) {
+    ctx.strokeStyle = 'rgba(232, 154, 44, 0.7)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Shoulders / body (flashes bright red on hit)
+  ctx.fillStyle = isHitFlashing ? '#F87171' : '#D9E2EC';
+  ctx.beginPath();
+  ctx.roundRect(-11, -9, 22, 18, 5);
+  ctx.fill();
+  ctx.strokeStyle = isHitFlashing ? '#EF4444' : '#475569';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Industrial amber chest trim
+  ctx.fillStyle = isHitFlashing ? '#FCA5A5' : '#E89A2C';
+  ctx.fillRect(-8, 2, 16, 4);
+
+  // Head / Visor directional detail
+  ctx.fillStyle = isHitFlashing ? '#7F1D1D' : '#1E293B';
+  ctx.beginPath();
+  ctx.roundRect(-9, -15, 18, 11, 4);
+  ctx.fill();
+  ctx.strokeStyle = isHitFlashing ? '#F87171' : '#94A3B8';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Directional glowing eyes/visor
+  let eyeX = 0;
+  let eyeY = -10;
+  if (p.facing === 'left') eyeX = -3.5;
+  else if (p.facing === 'right') eyeX = 3.5;
+  else if (p.facing === 'up') eyeY = -12.5;
+  else if (p.facing === 'down') eyeY = -8.5;
+
+  const visorColor = isHitFlashing
+    ? '#FFFFFF'
+    : p.health < p.maxHealth * 0.25
+      ? '#EF4444'
+      : '#38BDF8';
+  ctx.fillStyle = visorColor;
+  ctx.shadowColor = visorColor;
+  ctx.shadowBlur = 8;
+  ctx.fillRect(eyeX - 4.5, eyeY - 1.5, 9, 3.2);
+  ctx.shadowBlur = 0;
+
+  // Antenna on head
+  ctx.strokeStyle = isHitFlashing ? '#FCA5A5' : '#94A3B8';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, -15);
+  ctx.lineTo(0, -21);
+  ctx.stroke();
+  const antennaColor = isHitFlashing ? '#EF4444' : p.energy > 0 ? '#22D3EE' : '#38BDF8';
+  ctx.fillStyle = antennaColor;
+  if (p.energy > 0 && !isHitFlashing) {
+    ctx.shadowColor = '#22D3EE';
+    ctx.shadowBlur = 7;
+  }
+  ctx.beginPath();
+  ctx.arc(0, -21.5, p.energy > 0 ? 2.6 : 2.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.restore();
+}
