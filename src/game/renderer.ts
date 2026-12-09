@@ -43,6 +43,263 @@ export function invalidateStaticLayerCache(): void {
   staticLayerCanvas = null;
   cachedEnvMeta = null;
 }
+
+// =========================================================================
+// MAIN FRAME RENDERER
+// =========================================================================
+
+function isConduitVisible(bounds: VisibleWorldBounds, conduit: ConduitPath): boolean {
+  if (conduit.points.length < 2) return false;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of conduit.points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  return isRectVisible(bounds, minX - 10, minY - 10, maxX - minX + 20, maxY - minY + 20);
+}
+
+export function renderGameWorld(ctx: CanvasRenderingContext2D, world: GameWorld): void {
+  if (cachedLevelId !== world.level.id || !staticLayerCanvas || !cachedEnvMeta) {
+    cachedEnvMeta = buildLevelEnvironmentMeta(world);
+    staticLayerCanvas = buildStaticEnvironmentLayer(world, cachedEnvMeta);
+    cachedLevelId = world.level.id;
+  }
+
+  // Crisp HiDPI desktop scaling into exact logical viewport space (1120x640)
+  const scaleX = ctx.canvas.width / CANVAS_WIDTH;
+  const scaleY = ctx.canvas.height / CANVAS_HEIGHT;
+  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+
+  // Dark steel base clear (prevents any seam flash during overview shake)
+  ctx.fillStyle = '#090D12';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+  const camera = world.camera;
+  const camOrigin = getCameraRenderOrigin(camera);
+  const visibleBounds = getVisibleWorldBounds(camera, 56);
+
+  // =========================================================================
+  // WORLD-SPACE CAMERA PASS (all world object coordinates stay unmodified)
+  // =========================================================================
+  ctx.save();
+  ctx.scale(camera.zoom, camera.zoom);
+  ctx.translate(-camOrigin.x, -camOrigin.y);
+
+  // 1. Static industrial environment layer (viewport-sliced blit for optimal rendering)
+  const srcX = Math.max(0, Math.floor(visibleBounds.minX));
+  const srcY = Math.max(0, Math.floor(visibleBounds.minY));
+  const srcW = Math.min(CANVAS_WIDTH - srcX, Math.ceil(visibleBounds.maxX - srcX));
+  const srcH = Math.min(CANVAS_HEIGHT - srcY, Math.ceil(visibleBounds.maxY - srcY));
+  if (srcW > 0 && srcH > 0) {
+    ctx.drawImage(staticLayerCanvas, srcX, srcY, srcW, srcH, srcX, srcY, srcW, srcH);
+  }
+
+  // 1b. Animated recessed floor ventilation turbines beneath floor grates
+  drawEnvironmentFloorAnimated(ctx, cachedEnvMeta, visibleBounds, world.elapsed);
+
+  // 2. Floor power conduits (culled to visible viewport)
+  for (const conduit of world.conduits) {
+    if (isConduitVisible(visibleBounds, conduit)) {
+      drawConduit(ctx, world, conduit);
+    }
+  }
+
+  // 3. Electric Floor hazards (culled)
+  for (const ef of world.electricFloors) {
+    if (
+      isRectVisible(
+        visibleBounds,
+        ef.col * TILE_SIZE,
+        ef.row * TILE_SIZE,
+        ef.cols * TILE_SIZE,
+        ef.rows * TILE_SIZE,
+      )
+    ) {
+      drawElectricFloor(ctx, ef, world.elapsed);
+    }
+  }
+
+  // 4. Falling Debris floor reticles (culled)
+  for (const dz of world.debrisZones) {
+    if (isCircleVisible(visibleBounds, dz.x, dz.y, dz.radius + 16)) {
+      drawDebrisZoneBase(ctx, dz);
+    }
+  }
+
+  // 5. Security Doors (culled)
+  for (const door of world.doors) {
+    if (
+      isRectVisible(
+        visibleBounds,
+        door.col * TILE_SIZE,
+        door.row * TILE_SIZE,
+        door.cols * TILE_SIZE,
+        door.rows * TILE_SIZE,
+      )
+    ) {
+      drawDoor(ctx, door);
+    }
+  }
+
+  // 6. Terminals / Repair Benches / Salvage Machines (culled)
+  for (const term of world.terminals) {
+    if (isCircleVisible(visibleBounds, term.x, term.y, 32)) {
+      drawTerminal(ctx, term, world.elapsed);
+    }
+  }
+
+  // 7. Switches (culled)
+  for (const sw of world.switches) {
+    if (isCircleVisible(visibleBounds, sw.x, sw.y, 28)) {
+      drawSwitch(ctx, sw, world.elapsed);
+    }
+  }
+
+  // 8. Malfunctioning Robot Machines (culled)
+  for (const mm of world.malfunctioningMachines) {
+    if (isCircleVisible(visibleBounds, mm.x, mm.y, mm.radius + 16)) {
+      drawMalfunctioningMachine(ctx, mm, world.elapsed);
+    }
+  }
+
+  // 9. Power Generators (culled)
+  for (const gen of world.generators) {
+    if (isCircleVisible(visibleBounds, gen.x, gen.y, 64)) {
+      drawGenerator(ctx, gen, world.elapsed);
+    }
+  }
+
+  // 10. Collectible Energy Cells & Repair Kits (culled)
+  for (const cell of world.cells) {
+    if (!cell.collected && isCircleVisible(visibleBounds, cell.x, cell.y, 26)) {
+      drawEnergyCell(ctx, cell, world.elapsed);
+    }
+  }
+  for (const kit of world.repairKits) {
+    if (!kit.collected && isCircleVisible(visibleBounds, kit.x, kit.y, 28)) {
+      drawRepairKit(ctx, kit, world.elapsed, world.player.health < world.player.maxHealth);
+    }
+  }
+
+  // 11. Laser Barriers (culled)
+  for (const laser of world.lasers) {
+    const lx = Math.min(laser.x1, laser.x2) - 16;
+    const ly = Math.min(laser.y1, laser.y2) - 16;
+    const lw = Math.abs(laser.x2 - laser.x1) + 32;
+    const lh = Math.abs(laser.y2 - laser.y1) + 32;
+    if (isRectVisible(visibleBounds, lx, ly, lw, lh)) {
+      drawLaser(ctx, laser, world.elapsed);
+    }
+  }
+
+  // 12. Enemy Security Robots & Vision Cones (culled with vision cone margin)
+  for (const bot of world.enemies) {
+    if (isCircleVisible(visibleBounds, bot.x, bot.y, bot.visionRange + 28)) {
+      drawEnemyRobot(ctx, bot, world.elapsed);
+    }
+  }
+
+  // 13. Player Exploration Robot
+  drawPlayerRobot(ctx, world);
+
+  // 14. Falling Debris airborne girders (drawn above player, culled with drop height margin)
+  for (const dz of world.debrisZones) {
+    if (isCircleVisible(visibleBounds, dz.x, dz.y - dz.fallY * 0.5, dz.radius + 160)) {
+      drawDebrisFallingBlock(ctx, dz);
+    }
+  }
+
+  // 15. Atmospheric Facility Lighting (dark forgotten lab that brightens as generators power up!)
+  drawLightingOverlay(ctx, world, visibleBounds);
+
+  // 15b. Flickering neon blue/cyan/purple lights, emergency beacons, sparks, steam & dust motes
+  drawEnvironmentAtmosphere(ctx, world, cachedEnvMeta, visibleBounds);
+
+  // 16. Particles (sparks, dust, shockwaves — culled)
+  drawParticles(ctx, world, visibleBounds);
+
+  // 17. Floating feedback text (culled)
+  drawFloatingTexts(ctx, world, visibleBounds);
+
+  ctx.restore();
+
+  // =========================================================================
+  // SCREEN-SPACE OVERLAY PASS (fixed to viewport, independent of camera pan)
+  // =========================================================================
+
+  // 18. Active [E] Interaction Prompt projected from world space -> screen space
+  if (world.activePrompt && world.status === 'active') {
+    const screenPos = worldToScreen(camera, world.activePrompt.x, world.activePrompt.y);
+    drawInteractPrompt(
+      ctx,
+      screenPos.x,
+      screenPos.y,
+      world.activePrompt.label,
+      world.activePrompt.canAct,
+    );
+  }
+
+  // 19. Subtle non-blocking facility area entry indicator on camera zone transition
+  if (world.status === 'active' && camera.currentZoneName && camera.zoneBannerTimer > 0) {
+    drawZoneEntryBanner(ctx, world.level.sector, camera.currentZoneName, camera.zoneBannerTimer);
+  }
+
+  // 20. Screen-space feedback flashes (red damage hit flash, <25% low-health pulse, generator surge, fade-in)
+  if (world.damageFlashTimer > 0) {
+    const a = (world.damageFlashTimer / 0.38) * 0.44;
+    const grad = ctx.createRadialGradient(
+      CANVAS_WIDTH / 2,
+      CANVAS_HEIGHT / 2,
+      CANVAS_HEIGHT * 0.22,
+      CANVAS_WIDTH / 2,
+      CANVAS_HEIGHT / 2,
+      CANVAS_WIDTH * 0.65,
+    );
+    grad.addColorStop(0, 'rgba(239, 68, 68, 0.04)');
+    grad.addColorStop(1, `rgba(239, 68, 68, ${a})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  }
+
+  // Non-blocking pulsing crimson edge warning when HP drops below 25%
+  if (
+    world.status === 'active' &&
+    world.player.health > 0 &&
+    world.player.health < world.player.maxHealth * 0.25
+  ) {
+    const pulse = 0.1 + 0.14 * (0.5 + 0.5 * Math.sin(world.elapsed * 6.5));
+    const grad = ctx.createRadialGradient(
+      CANVAS_WIDTH / 2,
+      CANVAS_HEIGHT / 2,
+      CANVAS_HEIGHT * 0.35,
+      CANVAS_WIDTH / 2,
+      CANVAS_HEIGHT / 2,
+      CANVAS_WIDTH * 0.68,
+    );
+    grad.addColorStop(0, 'rgba(239, 68, 68, 0)');
+    grad.addColorStop(1, `rgba(239, 68, 68, ${pulse})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  }
+
+  if (world.powerSurgeTimer > 0) {
+    const a = (world.powerSurgeTimer / 0.8) * 0.24;
+    ctx.fillStyle = `rgba(34, 197, 94, ${a})`;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  }
+
+  if (world.fadeAlpha > 0.01) {
+    const easedFade = world.fadeAlpha * world.fadeAlpha;
+    ctx.fillStyle = `rgba(6, 10, 16, ${easedFade})`;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  }
+}
+
 // =========================================================================
 // ENTITY DRAWING ROUTINES
 // =========================================================================
@@ -976,5 +1233,196 @@ function drawPlayerRobot(ctx: CanvasRenderingContext2D, world: GameWorld): void 
   ctx.fill();
   ctx.shadowBlur = 0;
 
+  ctx.restore();
+}
+
+function drawLightingOverlay(
+  ctx: CanvasRenderingContext2D,
+  world: GameWorld,
+  bounds: VisibleWorldBounds,
+): void {
+  const restored = world.generators.filter((g) => g.activated).length;
+  const powerRatio = restored / Math.max(1, world.generators.length);
+
+  // Ambient darkness lifts substantially as generators are restored!
+  const darkness = Math.max(0.08, 0.42 - powerRatio * 0.32);
+
+  ctx.save();
+  // Subtle directional player headlamp cone + soft ambient pool
+  const p = world.player;
+  const lampGrad = ctx.createRadialGradient(p.x, p.y, 18, p.x, p.y, 210);
+  lampGrad.addColorStop(0, 'rgba(255, 244, 214, 0.14)');
+  lampGrad.addColorStop(1, 'rgba(255, 244, 214, 0)');
+  ctx.fillStyle = lampGrad;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 210, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Warm green/amber glow from active generators (culled by light radius)
+  for (const gen of world.generators) {
+    if (gen.activated && isCircleVisible(bounds, gen.x, gen.y, gen.lightRadius)) {
+      const gg = ctx.createRadialGradient(gen.x, gen.y, 16, gen.x, gen.y, gen.lightRadius);
+      gg.addColorStop(0, 'rgba(74, 222, 128, 0.22)');
+      gg.addColorStop(0.5, 'rgba(34, 197, 94, 0.08)');
+      gg.addColorStop(1, 'rgba(34, 197, 94, 0)');
+      ctx.fillStyle = gg;
+      ctx.beginPath();
+      ctx.arc(gen.x, gen.y, gen.lightRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Vignette darkening around facility edges when unpowered (drawn only over visible viewport rect)
+  const vig = ctx.createRadialGradient(p.x, p.y, 130, p.x, p.y, 680);
+  vig.addColorStop(0, 'rgba(7, 10, 15, 0)');
+  vig.addColorStop(1, `rgba(7, 10, 15, ${darkness})`);
+  ctx.fillStyle = vig;
+  ctx.fillRect(
+    bounds.minX,
+    bounds.minY,
+    bounds.maxX - bounds.minX,
+    bounds.maxY - bounds.minY,
+  );
+  ctx.restore();
+}
+
+function drawParticles(
+  ctx: CanvasRenderingContext2D,
+  world: GameWorld,
+  bounds: VisibleWorldBounds,
+): void {
+  ctx.save();
+  for (const pt of world.particles) {
+    if (!isCircleVisible(bounds, pt.x, pt.y, pt.size + 10)) continue;
+    ctx.globalAlpha = Math.max(0, pt.alpha);
+    if (pt.kind === 'ring') {
+      ctx.strokeStyle = pt.color;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawInteractPrompt(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  label: string,
+  canAct: boolean,
+): void {
+  ctx.save();
+  ctx.font = '600 12px "DM Sans", sans-serif';
+  const textW = ctx.measureText(label).width;
+  const boxW = textW + 40;
+  const boxH = 26;
+
+  // Keep prompt cleanly inside screen viewport bounds
+  const bx = Math.max(8, Math.min(CANVAS_WIDTH - boxW - 8, x - boxW / 2));
+  const by = Math.max(8, Math.min(CANVAS_HEIGHT - boxH - 8, y - boxH));
+
+  ctx.fillStyle = 'rgba(11, 15, 20, 0.92)';
+  ctx.beginPath();
+  ctx.roundRect(bx, by, boxW, boxH, 5);
+  ctx.fill();
+
+  ctx.strokeStyle = canAct ? '#E89A2C' : '#64748B';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Key cap [E]
+  ctx.fillStyle = canAct ? '#E89A2C' : '#334155';
+  ctx.beginPath();
+  ctx.roundRect(bx + 6, by + 4, 18, 18, 3);
+  ctx.fill();
+
+  ctx.fillStyle = canAct ? '#0B0F14' : '#CBD5E1';
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('E', bx + 15, by + 13.5);
+
+  ctx.fillStyle = '#F1F5F9';
+  ctx.font = '600 12px "DM Sans", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(label, bx + 30, by + 13.5);
+  ctx.restore();
+}
+
+function drawZoneEntryBanner(
+  ctx: CanvasRenderingContext2D,
+  sector: string,
+  zoneName: string,
+  timer: number,
+): void {
+  // Smooth fade-in (first 0.35s) and fade-out (last 0.65s)
+  const fadeIn = Math.min(1, (2.6 - timer) / 0.35);
+  const fadeOut = Math.min(1, timer / 0.65);
+  const alpha = Math.max(0, Math.min(fadeIn, fadeOut));
+  if (alpha <= 0.01) return;
+
+  ctx.save();
+  ctx.globalAlpha = alpha * 0.92;
+  const slideX = (1 - fadeIn) * -10;
+  const bx = 14 + slideX;
+  const by = 12;
+
+  ctx.font = '600 11px "JetBrains Mono", monospace';
+  const sectorW = ctx.measureText(sector.toUpperCase()).width;
+  ctx.font = '600 13px "DM Sans", sans-serif';
+  const nameW = ctx.measureText(zoneName).width;
+  const boxW = Math.max(sectorW, nameW) + 28;
+  const boxH = 38;
+
+  ctx.fillStyle = 'rgba(9, 14, 22, 0.82)';
+  ctx.beginPath();
+  ctx.roundRect(bx, by, boxW, boxH, 6);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.38)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Left cyan accent notch
+  ctx.fillStyle = '#38BDF8';
+  ctx.fillRect(bx + 6, by + 7, 2.5, boxH - 14);
+
+  ctx.font = '600 9.5px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#7DD3FC';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(sector.toUpperCase(), bx + 15, by + 6);
+
+  ctx.font = '600 12.5px "DM Sans", sans-serif';
+  ctx.fillStyle = '#F1F5F9';
+  ctx.fillText(zoneName, bx + 15, by + 19);
+  ctx.restore();
+}
+
+function drawFloatingTexts(
+  ctx: CanvasRenderingContext2D,
+  world: GameWorld,
+  bounds: VisibleWorldBounds,
+): void {
+  ctx.save();
+  ctx.font = '700 12px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const ft of world.floatingTexts) {
+    if (!isCircleVisible(bounds, ft.x, ft.y, 96)) continue;
+    const alpha = Math.min(1, ft.life / (ft.maxLife * 0.45));
+    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.fillStyle = 'rgba(7, 10, 15, 0.85)';
+    ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+    ctx.fillStyle = ft.color;
+    ctx.fillText(ft.text, ft.x, ft.y);
+  }
   ctx.restore();
 }
